@@ -97,6 +97,8 @@
     m: now.getMonth() + 1,
     year: now.getFullYear(),
     report: { scope: 'year', detail: true },
+    sel: null, // Set de dias selecionados na tela Mês (null = fora do modo seleção)
+    bulk: { t: ['08:00', '12:00', '13:00', '17:00'], type: 'keep' },
   };
 
   // ---------- Calculations ----------
@@ -358,7 +360,10 @@
         if (!times && e.note) times = esc(e.note);
       }
       const weekend = !isWeekday(d.date);
-      return `<button class="day-row ${weekend ? 'weekend' : ''} ${d.key === tk ? 'is-today' : ''}" data-goto-day="${d.key}">
+      const on = ui.sel?.has(d.key);
+      const attrs = ui.sel ? `data-toggle-day="${d.key}" role="checkbox" aria-checked="${on ? 'true' : 'false'}"` : `data-goto-day="${d.key}"`;
+      return `<button class="day-row ${weekend ? 'weekend' : ''} ${d.key === tk ? 'is-today' : ''} ${on ? 'is-on' : ''}" ${attrs}>
+        ${ui.sel ? '<span class="check" aria-hidden="true"></span>' : ''}
         <span class="dd"><b>${d.date.getDate()}</b><small>${WD_SHORT[d.date.getDay()]}</small></span>
         <span class="times">${times || (weekend ? '' : '<span class="muted">sem marcações</span>')}</span>
         <span class="tot">${c.has ? fmt(c.total) : ''}</span>
@@ -367,7 +372,7 @@
     }).join('');
 
     const diffLabel = s.source === 'partial' ? 'Diferença até hoje' : 'Diferença no mês';
-    const contractShown = s.source === 'partial' ? `${fmt(s.expected)} de ${fmt(s.contract)}` : fmt(s.contract);
+    const contractShown = s.source === 'partial' ? `${fmt(s.expected)}<small class="of"> de ${fmt(s.contract)}</small>` : fmt(s.contract);
 
     return `
       <div class="nav-row">
@@ -380,7 +385,9 @@
         <div><div class="k">${diffLabel}</div><div class="v ${cls(s.diff)}">${fmt(s.diff, { plus: true })}</div></div>
         <div><div class="k">Banco acumulado</div><div class="v ${cls(s.total)}">${fmt(s.total)}</div></div>
       </div>
-      <p class="group-foot">Saldo vindo de ${m === 1 ? `${y - 1}` : MONTHS[m - 2].toLowerCase()}: ${fmt(s.prev)}${s.source === 'manual' && s.loggedDays ? `. As marcações somam ${fmt(s.sum)}.` : '.'}</p>
+      <p class="group-foot">Saldo vindo de ${m === 1 ? `${y - 1}` : MONTHS[m - 2].toLowerCase()}: ${fmt(s.prev)}.</p>
+      ${s.source === 'manual' && s.loggedDays && !ui.sel ? `<div class="notice">O saldo usa o total manual de <b>${fmt(s.manual)}</b>. As marcações deste mês somam ${fmt(s.sum)} em ${s.loggedDays} ${s.loggedDays === 1 ? 'dia' : 'dias'}.
+        <br><button class="text-btn" data-action="clear-manual" data-ym="${ymKey(y, m)}">Usar as marcações diárias</button></div>` : ''}
 
       <p class="group-title">Ajustes do mês</p>
       <div class="group">
@@ -389,9 +396,58 @@
       </div>
       <p class="group-foot">Use o total manual para meses que você controlava fora do app. Deixe em branco para somar as marcações diárias.</p>
 
-      <p class="group-title">Dias</p>
-      <div class="group">${rows}</div>
+      <div class="list-head">
+        <p class="group-title">Dias</p>
+        <button class="text-btn strong" data-action="${ui.sel ? 'sel-done' : 'sel-start'}">${ui.sel ? 'Concluir' : 'Selecionar'}</button>
+      </div>
+      ${ui.sel ? `<div class="chips">
+        <button data-action="sel-weekdays">Dias úteis</button>
+        <button data-action="sel-all">Todos</button>
+        <button data-action="sel-empty">Sem marcações</button>
+        <button data-action="sel-none">Nenhum</button>
+      </div>` : ''}
+      ${ui.sel ? bulkPanel(mo) : ''}
+      <div class="group ${ui.sel ? 'selecting' : ''}">${rows}</div>
+      ${ui.sel ? bulkBar() : ''}
     `;
+  }
+
+  function bulkPanel(mo) {
+    const typeOpts = [['keep', 'Manter o tipo de cada dia'], ...Object.entries(TYPES).map(([k, v]) => [k, v.label])]
+      .map(([k, l]) => `<option value="${k}" ${ui.bulk.type === k ? 'selected' : ''}>${l}</option>`).join('');
+    const slots = SLOTS.map((label, i) => `
+      <label class="row"><span>${label}</span><input type="time" data-bulk-slot="${i}" value="${esc(ui.bulk.t[i])}" aria-label="${label} para os dias selecionados"></label>`).join('');
+    return `
+      <div class="bulk" id="bulk">
+        <p class="group-title">Novos horários</p>
+        <div class="group">${slots}
+          <label class="row chev"><span>Tipo</span><select data-bulk-type>${typeOpts}</select></label>
+        </div>
+        <p class="group-foot">Os horários preenchidos substituem os dos dias selecionados. Campo vazio mantém o horário que o dia já tem.</p>
+        ${mo.manual != null ? `<div class="notice">${MONTHS[ui.m - 1]} está com total manual, então as marcações não entram no saldo.<br><button class="text-btn" data-action="clear-manual" data-ym="${ymKey(ui.y, ui.m)}">Usar as marcações diárias</button></div>` : ''}
+        <p class="group-title">Toque nos dias para marcar</p>
+      </div>`;
+  }
+
+  function bulkBar() {
+    const n = ui.sel.size;
+    return `<div class="bulk-bar">
+      <button class="btn secondary danger-text" data-action="bulk-clear" ${n ? '' : 'disabled'}>Apagar</button>
+      <button class="btn" data-action="bulk-apply" ${n ? '' : 'disabled'}>${n ? `Aplicar a ${n} ${n === 1 ? 'dia' : 'dias'}` : 'Selecione os dias'}</button>
+    </div>`;
+  }
+
+  function applyBulk() {
+    const keys = [...ui.sel];
+    for (const k of keys) {
+      const cur = state.days[k] ? { ...state.days[k], t: [...state.days[k].t] } : blankDay();
+      ui.bulk.t.forEach((v, i) => { if (v) cur.t[i] = v; });
+      if (ui.bulk.type !== 'keep') cur.type = ui.bulk.type;
+      if (!cur.t.some(Boolean) && cur.type === 'work' && !cur.note.trim()) delete state.days[k];
+      else state.days[k] = cur;
+    }
+    save();
+    return keys.length;
   }
 
   // ---------- Year view & chart ----------
@@ -705,6 +761,7 @@
 
   function setTab(tab) {
     ui.tab = tab;
+    ui.sel = null;
     sessionStorage.setItem('bh:tab', tab);
     render();
     window.scrollTo({ top: 0 });
@@ -717,7 +774,17 @@
     render();
   }
 
+  function refreshBulkButton() {
+    const bar = $('.bulk-bar');
+    if (!bar) return;
+    const n = ui.sel.size;
+    const [clear, apply] = bar.querySelectorAll('button');
+    clear.disabled = apply.disabled = !n;
+    apply.textContent = n ? `Aplicar a ${n} ${n === 1 ? 'dia' : 'dias'}` : 'Selecione os dias';
+  }
+
   function shiftMonth(n) {
+    ui.sel = null;
     let m = ui.m + n, y = ui.y;
     while (m < 1) { m += 12; y--; }
     while (m > 12) { m -= 12; y++; }
@@ -731,8 +798,16 @@
   });
 
   view.addEventListener('click', (e) => {
-    const t = e.target.closest('[data-action],[data-goto],[data-goto-day],[data-goto-month]');
+    const t = e.target.closest('[data-action],[data-goto],[data-goto-day],[data-goto-month],[data-toggle-day]');
     if (!t) return;
+    if (t.dataset.toggleDay) {
+      const k = t.dataset.toggleDay;
+      if (ui.sel.has(k)) ui.sel.delete(k); else ui.sel.add(k);
+      t.classList.toggle('is-on');
+      t.setAttribute('aria-checked', String(ui.sel.has(k)));
+      refreshBulkButton();
+      return;
+    }
     if (t.dataset.goto) { ui.date = t.dataset.goto; render(); return; }
     if (t.dataset.gotoDay) { ui.date = t.dataset.gotoDay; setTab('day'); return; }
     if (t.dataset.gotoMonth) { ui.m = +t.dataset.gotoMonth; ui.y = ui.year; setTab('month'); return; }
@@ -760,6 +835,27 @@
         if (mo) { mo.manual = null; save(); render(); toast('Usando as marcações diárias'); }
         break;
       }
+      case 'sel-start': ui.sel = new Set(); render(); $('.list-head')?.scrollIntoView({ block: 'start', behavior: 'smooth' }); break;
+      case 'sel-done': ui.sel = null; render(); break;
+      case 'sel-all': ui.sel = new Set(monthDays(ui.y, ui.m).map((d) => d.key)); render(); break;
+      case 'sel-weekdays': ui.sel = new Set(monthDays(ui.y, ui.m).filter((d) => isWeekday(d.date)).map((d) => d.key)); render(); break;
+      case 'sel-empty': ui.sel = new Set(monthDays(ui.y, ui.m).filter((d) => isWeekday(d.date) && !d.calc.has).map((d) => d.key)); render(); break;
+      case 'sel-none': ui.sel = new Set(); render(); break;
+      case 'bulk-apply': {
+        const n = applyBulk();
+        ui.sel = null;
+        render();
+        toast(`Horários aplicados a ${n} ${n === 1 ? 'dia' : 'dias'}`);
+        break;
+      }
+      case 'bulk-clear': {
+        const n = ui.sel.size;
+        if (!confirm(`Apagar as marcações de ${n} ${n === 1 ? 'dia' : 'dias'}?`)) break;
+        ui.sel.forEach((k) => delete state.days[k]);
+        save(); ui.sel = null; render();
+        toast(`Marcações apagadas de ${n} ${n === 1 ? 'dia' : 'dias'}`);
+        break;
+      }
       case 'print': window.print(); break;
       case 'export-csv': exportCSV(); break;
       default: break;
@@ -778,6 +874,8 @@
       refreshDayParts();
       return;
     }
+    if (el.dataset.bulkSlot != null) { ui.bulk.t[+el.dataset.bulkSlot] = el.value; return; }
+    if (el.hasAttribute('data-bulk-type')) { ui.bulk.type = el.value; return; }
     if (el.dataset.monthField) {
       const k = ymKey(ui.y, ui.m);
       const v = parseDur(el.value);
