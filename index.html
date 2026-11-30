@@ -8,6 +8,13 @@
   <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Horas">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="description" content="Registre suas horas por dia, acompanhe o banco de horas e receba um alarme no horário de cada marcação.">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <title>Banco de horas</title>
   <link rel="stylesheet" href="style.css">
 </head>
@@ -53,6 +60,9 @@
       <div class="group" id="schedule-editor"></div>
       <p class="group-foot" id="schedule-total"></p>
 
+      <p class="group-title">Alarmes</p>
+      <div id="alarm-box"></div>
+
       <p class="group-title">Contrato</p>
       <div class="group">
         <label class="row"><span>Horas contratadas por mês</span><input type="text" inputmode="text" data-setting="contract" placeholder="160h00"></label>
@@ -66,6 +76,23 @@
         <button type="button" class="row link danger" data-action="reset">Apagar todos os dados</button>
       </div>
       <p class="group-foot">O backup em arquivo serve como cópia de segurança extra.</p>
+    </form>
+  </dialog>
+
+  <dialog id="alarm" class="alarm-dialog" aria-labelledby="alarm-title">
+    <form method="dialog" class="alarm-inner">
+      <p class="alarm-kicker" id="alarm-kicker"></p>
+      <p class="alarm-time" id="alarm-time"></p>
+      <h2 id="alarm-title"></h2>
+      <p class="alarm-sub" id="alarm-sub"></p>
+      <div class="alarm-actions">
+        <button type="button" class="btn" data-alarm="now"></button>
+        <button type="button" class="btn secondary" data-alarm="standard"></button>
+        <div class="alarm-row">
+          <button type="button" class="btn secondary" data-alarm="snooze">Adiar 5 min</button>
+          <button type="button" class="btn secondary" data-alarm="dismiss">Dispensar</button>
+        </div>
+      </div>
     </form>
   </dialog>
 

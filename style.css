@@ -818,3 +818,44 @@ body.signed-out .bar-actions { display: none; }
 @media (max-width: 520px) {
   .sync { font-size: 12px; padding: 3px 8px; }
 }
+
+/* ---------- Alarme ---------- */
+
+.alarm-dialog {
+  border: 0;
+  padding: 0;
+  width: min(420px, calc(100vw - 32px));
+  background: var(--card);
+  color: var(--label);
+  border-radius: 22px;
+  box-shadow: 0 24px 80px rgba(0,0,0,.35);
+}
+.alarm-dialog::backdrop {
+  background: rgba(0,0,0,.45);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+.alarm-dialog[open] { animation: alarm-in .38s cubic-bezier(.2,.9,.3,1.2); }
+@keyframes alarm-in { from { transform: scale(.9); opacity: 0; } to { transform: none; opacity: 1; } }
+.alarm-inner { padding: 28px 20px 20px; text-align: center; }
+.alarm-kicker { margin: 0; font-size: 15px; font-weight: 600; color: var(--orange); }
+.alarm-time {
+  margin: 4px 0 0;
+  font-family: var(--font-display);
+  font-size: 76px;
+  line-height: 1;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+.alarm-dialog[open] .alarm-time { animation: alarm-pulse 1.6s ease-in-out infinite; }
+@keyframes alarm-pulse { 50% { opacity: .55; } }
+.alarm-inner h2 { margin: 10px 0 0; font-size: 22px; line-height: 28px; font-weight: 700; }
+.alarm-sub { margin: 4px 0 0; color: var(--label-2); font-size: 15px; }
+.alarm-actions { display: grid; gap: 10px; margin-top: 22px; }
+.alarm-actions .btn.secondary { background: var(--fill); }
+.alarm-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.alarm-row .btn { font-weight: 400; color: var(--label); }
+
+.perm { font-size: 15px; }
+.perm.ok { color: var(--green); }
+.perm.warn { color: var(--orange); }

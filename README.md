@@ -28,6 +28,25 @@ A biblioteca `supabase-js` (v2.119.2) fica em `vendor/`.
 - **Ano**: o gráfico da evolução do saldo (passe o mouse ou toque num mês para ver o saldo até ali) e a tabela mês a mês, no mesmo formato da planilha.
 - **Relatório**: anual ou mensal, com resumo, gráfico, tabela, marcações diárias e campos de assinatura. Pode ser impresso ou salvo em PDF, e exportado em `.csv` (abre no Excel ou no Google Planilhas).
 
+## Instalar como app (PWA)
+
+- **iPhone (Safari):** toque em Compartilhar e depois em **Adicionar à Tela de Início**. Notificações com o app fechado exigem iOS 16.4 ou mais recente e o app instalado.
+- **Android (Chrome):** menu ⋮ e depois **Instalar app**.
+- **Computador (Chrome/Edge):** ícone de instalar na barra de endereço.
+
+O app abre sem internet; as alterações feitas offline vão para a nuvem quando a conexão volta.
+
+## Alarmes
+
+Em Ajustes, ligue **Lembrar de registrar** e escolha quais marcações (entrada, almoço, volta, saída) devem tocar. No horário padrão de cada uma, se ela ainda não foi registrada:
+
+- **Com o app aberto:** abre a janela de alarme com som e vibração, com os botões "Registrar agora", "Registrar no horário padrão", "Adiar 5 min" e "Dispensar".
+- **Com o app fechado:** chega uma notificação. "Registrar agora" grava o horário do toque; tocar na notificação abre o alarme no app. Precisa estar logado e ter tocado em **Ativar notificações neste aparelho**.
+
+O alarme não toca em dias de folga do horário padrão nem em dias marcados como feriado, férias, atestado ou folga compensatória.
+
+Como funciona: a cada minuto o `pg_cron` do Supabase chama a Edge Function `alarm-push` (`supabase/functions/alarm-push`), que vê quem tem uma marcação vencida (até 15 minutos de atraso) e envia o push com Web Push (VAPID). As chaves VAPID são geradas pela própria função e ficam em `bh_server_keys`, tabela que só o servidor lê. As migrações estão em `supabase/migrations`.
+
 ## Horário padrão
 
 Em Ajustes, cada dia da semana tem seu próprio horário (entrada, almoço, volta e saída) e pode ser marcado como folga. Exemplo: segunda a quinta das 08:00 às 17:00 e sexta até 16:00. O botão "Copiar para terça a sexta" replica o horário de segunda.

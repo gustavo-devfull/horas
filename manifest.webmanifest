@@ -1,0 +1,23 @@
+{
+  "name": "Banco de horas",
+  "short_name": "Horas",
+  "description": "Registre suas horas por dia, acompanhe o banco de horas e receba um alarme no horário de cada marcação.",
+  "lang": "pt-BR",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F2F2F7",
+  "theme_color": "#F2F2F7",
+  "categories": ["productivity", "business"],
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Registrar agora", "short_name": "Registrar", "url": "/?act=punch", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Relatório", "url": "/?tab=report", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] }
+  ]
+}

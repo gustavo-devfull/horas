@@ -75,7 +75,7 @@
     const months = {};
     worked.forEach((w, i) => { months[ymKey(2026, i + 1)] = { manual: parseDur(w) }; });
     return {
-      settings: { name: '', company: '', daily: 480, contract: 9600, schedule: defaultSchedule() },
+      settings: { name: '', company: '', daily: 480, contract: 9600, schedule: defaultSchedule(), alarms: { enabled: false, slots: [true, true, true, true] } },
       opening: { 2026: parseDur('15h30') },
       months,
       days: {},
@@ -828,7 +828,11 @@
     const sc = {};
     for (let d = 0; d < 7; d++) sc[d] = st.settings.schedule?.[d] || null;
     return {
-      settings: { name: st.settings.name || '', company: st.settings.company || '', contract_minutes: st.settings.contract, schedule: sc },
+      settings: {
+        name: st.settings.name || '', company: st.settings.company || '', contract_minutes: st.settings.contract, schedule: sc,
+        alarms: { enabled: !!st.settings.alarms?.enabled, slots: [0, 1, 2, 3].map((i) => st.settings.alarms?.slots?.[i] !== false) },
+        timezone: localTimeZone(),
+      },
       days, months, openings,
     };
   }
@@ -836,12 +840,16 @@
   function fromRemote(r) {
     const st = emptyState();
     if (r.settings) {
-      st.settings = { ...st.settings, name: r.settings.name, company: r.settings.company, contract: r.settings.contract_minutes, schedule: r.settings.schedule };
+      st.settings = { ...st.settings, name: r.settings.name, company: r.settings.company, contract: r.settings.contract_minutes, schedule: r.settings.schedule, alarms: r.settings.alarms || st.settings.alarms };
     }
     r.days.forEach((d) => { st.days[d.day] = { t: [d.t1, d.t2, d.t3, d.t4], type: d.type, note: d.note }; });
     r.months.forEach((m) => { st.months[m.ym] = { manual: m.manual_minutes, contract: m.contract_minutes }; });
     r.openings.forEach((o) => { st.opening[o.year] = o.minutes; });
     return st;
+  }
+
+  function localTimeZone() {
+    try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Sao_Paulo'; } catch (e) { return 'America/Sao_Paulo'; }
   }
 
   const readSnap = () => { try { return JSON.parse(localStorage.getItem(SNAP_KEY)); } catch (e) { return null; } };
@@ -1034,6 +1042,7 @@
       await pushChanges();
       if (cloud.status !== 'synced' && !confirm('Algumas alterações ainda não foram salvas na nuvem e serão perdidas. Sair mesmo assim?')) return;
     }
+    await removePushSubscription();
     await sb.auth.signOut();
   }
 
@@ -1071,6 +1080,7 @@
     const views = { day: viewDay, month: viewMonth, year: viewYear, report: viewReport };
     view.innerHTML = (views[ui.tab] || viewDay)();
     if (ui.tab === 'year') bindChart();
+    if (pendingLink) { const l = pendingLink; pendingLink = null; setTimeout(() => handleLink(l), 0); }
   }
 
   function setTab(tab) {
@@ -1242,6 +1252,310 @@
     else { ui.year += n; ui.y = ui.year; render(); }
   });
 
+  // ---------- Alarmes ----------
+  // Com o app aberto: verifica a cada 15 s e abre a janela de alarme.
+  // Com o app fechado: o Supabase (função alarm-push + pg_cron) envia uma notificação push.
+
+  const SLOT_NAMES = ['a entrada', 'a saída para o almoço', 'a volta do almoço', 'a saída'];
+  const ALARM_WINDOW = 30; // minutos depois do horário em que o alarme ainda aparece
+  const swSupported = 'serviceWorker' in navigator && location.protocol.startsWith('http');
+  const pushSupported = swSupported && 'PushManager' in window && 'Notification' in window;
+  let swReg = null;
+  let alarmOpen = null; // { date, slot, time }
+  let pendingLink = null;
+  let beepTimer = null;
+
+  const nowHM = () => { const d = new Date(); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+  const alarmKey = (date, slot) => `bh:alarm:${date}:${slot}`;
+
+  function slotDue(date, slot) {
+    const al = state.settings.alarms;
+    if (!al?.enabled || al.slots?.[slot] === false) return false;
+    const d = parseISO(date);
+    const sch = schedFor(d);
+    if (!sch || !sch[slot]) return false;
+    const e = state.days[date];
+    if (e && (e.t[slot] || TYPES[e.type]?.credit || e.type === 'off')) return false;
+    const mark = localStorage.getItem(alarmKey(date, slot));
+    if (mark === 'done') return false;
+    if (mark && mark.startsWith('snooze:') && Date.now() < Number(mark.slice(7))) return false;
+    return true;
+  }
+
+  function checkAlarms() {
+    if (alarmOpen || !state.settings.alarms?.enabled) return;
+    if (sb && !cloud.user && !cloud.localOnly) return;
+    const today = todayISO();
+    const sch = schedFor(new Date());
+    if (!sch) return;
+    const now = toMin(nowHM());
+    for (let i = 0; i < 4; i++) {
+      if (!sch[i] || !slotDue(today, i)) continue;
+      const diff = now - toMin(sch[i]);
+      const mark = localStorage.getItem(alarmKey(today, i)) || '';
+      const snoozedOver = mark.startsWith('snooze:');
+      if ((diff >= 0 && diff < ALARM_WINDOW) || (snoozedOver && diff >= 0 && diff < 180)) {
+        if (document.visibilityState === 'visible') showAlarm(today, i);
+        else localNotify(today, i, sch[i]);
+        return;
+      }
+    }
+  }
+
+  async function localNotify(date, slot, time) {
+    // Com push ativo, o servidor já avisa; evita notificação duplicada.
+    if (!swReg || Notification.permission !== 'granted' || pushState.subscribed) return;
+    const tag = `bh-${date}-${slot}`;
+    if (localStorage.getItem(`bh:notified:${tag}`)) return;
+    localStorage.setItem(`bh:notified:${tag}`, '1');
+    swReg.showNotification(`Hora de registrar ${SLOT_NAMES[slot]}`, {
+      body: `Horário padrão: ${time}. Toque para registrar.`,
+      tag, renotify: true, requireInteraction: true,
+      icon: 'icons/icon-192.png', badge: 'icons/favicon-32.png',
+      data: { url: `/?alarm=${slot}&date=${date}`, slot, date, time },
+      actions: [{ action: 'now', title: 'Registrar agora' }, { action: 'open', title: 'Abrir' }],
+    });
+  }
+
+  function showAlarm(date, slot) {
+    const sch = schedFor(parseISO(date));
+    const time = sch?.[slot] || '';
+    alarmOpen = { date, slot, time };
+    const d = parseISO(date);
+    const isToday = date === todayISO();
+    $('#alarm-kicker').textContent = isToday ? 'Alarme' : `Alarme de ${d.getDate()}/${pad(d.getMonth() + 1)}`;
+    $('#alarm-time').textContent = time;
+    $('#alarm-title').textContent = `Hora de registrar ${SLOT_NAMES[slot]}`;
+    $('#alarm-sub').textContent = `${WD_LONG[d.getDay()]}, ${d.getDate()} de ${MONTHS[d.getMonth()].toLowerCase()}`;
+    const nowBtn = $('[data-alarm="now"]');
+    nowBtn.textContent = isToday ? `Registrar agora (${nowHM()})` : 'Abrir o dia';
+    const stdBtn = $('[data-alarm="standard"]');
+    stdBtn.textContent = `Registrar ${time} (horário padrão)`;
+    stdBtn.hidden = !time;
+    const dlgA = $('#alarm');
+    if (!dlgA.open) dlgA.showModal();
+    nowBtn.focus();
+    startRinging();
+  }
+
+  function startRinging() {
+    stopRinging();
+    let n = 0;
+    const ring = () => {
+      if (n++ >= 20) return stopRinging();
+      beep();
+      if (navigator.vibrate) navigator.vibrate([300, 150, 300]);
+    };
+    ring();
+    beepTimer = setInterval(ring, 2500);
+  }
+
+  function stopRinging() {
+    clearInterval(beepTimer);
+    beepTimer = null;
+    if (navigator.vibrate) navigator.vibrate(0);
+  }
+
+  let audioCtx;
+  function beep() {
+    try {
+      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      const t0 = audioCtx.currentTime;
+      [0, 0.22].forEach((offset) => {
+        const o = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        o.type = 'sine';
+        o.frequency.value = 880;
+        g.gain.setValueAtTime(0.0001, t0 + offset);
+        g.gain.exponentialRampToValueAtTime(0.25, t0 + offset + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + offset + 0.18);
+        o.connect(g).connect(audioCtx.destination);
+        o.start(t0 + offset);
+        o.stop(t0 + offset + 0.2);
+      });
+    } catch (e) { /* sem áudio: segue só com vibração e visual */ }
+  }
+  // Navegadores só liberam som depois de um toque: aproveita o primeiro.
+  document.addEventListener('pointerdown', () => {
+    try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch (e) { /* ignore */ }
+  }, { once: true });
+
+  function closeAlarm(mark) {
+    if (!alarmOpen) return;
+    const { date, slot } = alarmOpen;
+    localStorage.setItem(alarmKey(date, slot), mark);
+    alarmOpen = null;
+    stopRinging();
+    const dlgA = $('#alarm');
+    if (dlgA.open) dlgA.close();
+    if (swReg) swReg.getNotifications({ tag: `bh-${date}-${slot}` }).then((ns) => ns.forEach((n) => n.close())).catch(() => {});
+  }
+
+  function registerSlot(date, slot, time) {
+    const prev = ui.date;
+    ui.date = date;
+    updateEntry((en) => { en.t[slot] = time; });
+    ui.date = prev;
+  }
+
+  $('#alarm').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-alarm]');
+    if (!b || !alarmOpen) return;
+    const { date, slot, time } = alarmOpen;
+    const act = b.dataset.alarm;
+    if (act === 'now') {
+      if (date === todayISO()) {
+        const t = nowHM();
+        registerSlot(date, slot, t);
+        toast(`${SLOTS[slot]} registrada às ${t}`);
+      }
+      closeAlarm('done');
+      ui.date = date;
+      setTab('day');
+    } else if (act === 'standard') {
+      registerSlot(date, slot, time);
+      closeAlarm('done');
+      toast(`${SLOTS[slot]} registrada às ${time}`);
+      ui.date = date;
+      setTab('day');
+    } else if (act === 'snooze') {
+      closeAlarm(`snooze:${Date.now() + 5 * 60000}`);
+      toast('Alarme adiado por 5 minutos');
+    } else if (act === 'dismiss') {
+      closeAlarm('done');
+    }
+  });
+  $('#alarm').addEventListener('cancel', (e) => { e.preventDefault(); });
+
+  /** Abre o app a partir de uma notificação ou atalho: ?alarm=0&date=AAAA-MM-DD[&act=now&ts=...] */
+  function handleLink(href) {
+    const url = new URL(href, location.href);
+    const q = url.searchParams;
+    if (q.get('tab')) setTab(q.get('tab'));
+    if (q.get('act') === 'punch') { ui.date = todayISO(); setTab('day'); }
+    if (q.get('alarm') != null) {
+      const slot = Number(q.get('alarm'));
+      const date = q.get('date') || todayISO();
+      if (q.get('act') === 'now' && date === todayISO()) {
+        const ts = Number(q.get('ts')) || Date.now();
+        const d = new Date(ts);
+        const t = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+        const e = state.days[date];
+        if (!e || !e.t[slot]) registerSlot(date, slot, t);
+        localStorage.setItem(alarmKey(date, slot), 'done');
+        ui.date = date;
+        setTab('day');
+        toast(`${SLOTS[slot]} registrada às ${t}`);
+      } else if (slot >= 0 && slot < 4) {
+        const e = state.days[date];
+        if (!e || !e.t[slot]) showAlarm(date, slot);
+      }
+    }
+  }
+
+  // ---------- Push ----------
+
+  const pushState = { subscribed: false, endpoint: null };
+  const b64ToBytes = (b64) => {
+    const s = atob((b64 + '='.repeat((4 - (b64.length % 4)) % 4)).replace(/-/g, '+').replace(/_/g, '/'));
+    return Uint8Array.from(s, (c) => c.charCodeAt(0));
+  };
+
+  async function refreshPushState() {
+    if (!swReg || !pushSupported) return;
+    const sub = await swReg.pushManager.getSubscription();
+    pushState.subscribed = !!sub;
+    pushState.endpoint = sub?.endpoint || null;
+    // Mantém a assinatura registrada na conta atual (pode ter sido renovada pelo navegador).
+    if (sub && cloud.user) await saveSubscription(sub).catch(() => {});
+  }
+
+  async function saveSubscription(sub) {
+    const j = sub.toJSON();
+    const { error } = await sb.from('bh_push_subscriptions').upsert({
+      user_id: cloud.user.id, endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, user_agent: navigator.userAgent.slice(0, 300),
+    }, { onConflict: 'endpoint' });
+    if (error) throw error;
+  }
+
+  async function enablePush() {
+    if (!pushSupported || !swReg) throw new Error('unsupported');
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') throw new Error('denied');
+    if (!sb || !cloud.user) return; // sem conta: só alarmes com o app aberto
+    const res = await fetch(`${CFG.supabaseUrl}/functions/v1/alarm-push?op=public-key`, { headers: { apikey: CFG.supabaseKey } });
+    const { publicKey } = await res.json();
+    let sub = await swReg.pushManager.getSubscription();
+    if (!sub) sub = await swReg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(publicKey) });
+    await saveSubscription(sub);
+    pushState.subscribed = true;
+    pushState.endpoint = sub.endpoint;
+  }
+
+  async function removePushSubscription() {
+    if (!swReg || !pushSupported) return;
+    const sub = await swReg.pushManager.getSubscription().catch(() => null);
+    if (!sub) return;
+    if (sb && cloud.user) await sb.from('bh_push_subscriptions').delete().eq('endpoint', sub.endpoint);
+    await sub.unsubscribe().catch(() => {});
+    pushState.subscribed = false;
+    pushState.endpoint = null;
+  }
+
+  function isIOS() { return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); }
+  function isStandalone() { return window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true; }
+
+  function renderAlarmBox() {
+    const al = state.settings.alarms || { enabled: false, slots: [true, true, true, true] };
+    const perm = 'Notification' in window ? Notification.permission : 'unsupported';
+    let permRow = '';
+    if (al.enabled) {
+      if (!pushSupported) {
+        permRow = isIOS() && !isStandalone()
+          ? '<div class="row"><span>Notificações</span><span class="perm warn">Instale o app primeiro</span></div>'
+          : '<div class="row"><span>Notificações</span><span class="perm warn">Não suportadas neste navegador</span></div>';
+      } else if (perm === 'denied') {
+        permRow = '<div class="row"><span>Notificações</span><span class="perm warn">Bloqueadas nos ajustes do navegador</span></div>';
+      } else if (perm === 'granted' && (pushState.subscribed || !cloud.user)) {
+        permRow = `<div class="row"><span>Notificações</span><span class="perm ok">${cloud.user ? 'Ativadas neste aparelho' : 'Ativadas com o app aberto'}</span></div>`;
+      } else {
+        permRow = '<button type="button" class="row link" data-action="enable-push">Ativar notificações neste aparelho</button>';
+      }
+    }
+    const slotRows = al.enabled ? SLOTS.map((label, i) => `
+      <label class="row"><span>${label}</span><input type="checkbox" class="switch" data-alarm-slot="${i}" ${al.slots?.[i] !== false ? 'checked' : ''}></label>`).join('') : '';
+    let foot = 'O alarme toca no horário padrão de cada marcação, se ela ainda não tiver sido registrada.';
+    if (al.enabled) {
+      foot += cloud.user
+        ? ' Com as notificações ativadas, ele avisa mesmo com o app fechado.'
+        : ' Sem conta, ele só avisa com o app aberto. Entre na sua conta para receber notificações com o app fechado.';
+      if (isIOS() && !isStandalone()) foot += ' No iPhone, instale o app primeiro: toque em Compartilhar e depois em Adicionar à Tela de Início.';
+    }
+    $('#alarm-box').innerHTML = `
+      <div class="group">
+        <label class="row"><span>Lembrar de registrar</span><input type="checkbox" class="switch" data-alarm-enabled ${al.enabled ? 'checked' : ''}></label>
+        ${slotRows}
+        ${permRow}
+        ${al.enabled ? '<button type="button" class="row link" data-action="test-alarm">Testar alarme</button>' : ''}
+      </div>
+      <p class="group-foot">${foot}</p>`;
+  }
+
+  async function testAlarm() {
+    dlg.close();
+    const today = todayISO();
+    const e = state.days[today];
+    let slot = [0, 1, 2, 3].find((i) => !(e?.t[i]));
+    if (slot == null) slot = 0;
+    localStorage.removeItem(alarmKey(today, slot));
+    showAlarm(today, slot);
+    if (cloud.user && pushState.subscribed) {
+      const { error } = await sb.functions.invoke('alarm-push', { body: { op: 'test' } });
+      if (error) toast('Não foi possível enviar a notificação de teste');
+    }
+  }
+
   // ---------- Settings dialog ----------
 
   const dlg = $('#settings');
@@ -1252,6 +1566,7 @@
     });
     renderSchedule();
     $('#account-box').innerHTML = accountBox();
+    renderAlarmBox();
     dlg.showModal();
   });
   dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
@@ -1284,6 +1599,22 @@
 
   dlg.addEventListener('change', (e) => {
     const el = e.target;
+    if (el.hasAttribute('data-alarm-enabled')) {
+      state.settings.alarms = { slots: [true, true, true, true], ...state.settings.alarms, enabled: el.checked };
+      save();
+      renderAlarmBox();
+      if (el.checked && pushSupported && Notification.permission === 'default') {
+        enablePush().then(renderAlarmBox).catch(() => renderAlarmBox());
+      }
+      return;
+    }
+    if (el.dataset.alarmSlot != null) {
+      const slots = [0, 1, 2, 3].map((i) => state.settings.alarms?.slots?.[i] !== false);
+      slots[+el.dataset.alarmSlot] = el.checked;
+      state.settings.alarms = { ...state.settings.alarms, slots };
+      save();
+      return;
+    }
     if (el.dataset.schedToggle != null) {
       const d = +el.dataset.schedToggle;
       state.settings.schedule[d] = el.checked ? [...(state.settings.schedule[1] || STD)] : null;
@@ -1328,6 +1659,16 @@
     const a = e.target.closest('[data-action]');
     if (!a) return;
     if (a.dataset.action === 'sign-out') { dlg.close(); signOut(); return; }
+    if (a.dataset.action === 'enable-push') {
+      enablePush()
+        .then(() => { toast('Notificações ativadas'); renderAlarmBox(); })
+        .catch((err) => {
+          toast(err.message === 'denied' ? 'Permissão negada. Libere as notificações nos ajustes do navegador.' : 'Não foi possível ativar as notificações');
+          renderAlarmBox();
+        });
+      return;
+    }
+    if (a.dataset.action === 'test-alarm') { testAlarm(); return; }
     if (a.dataset.action === 'sign-in') {
       cloud.localOnly = false;
       localStorage.removeItem('bh:local-only');
@@ -1361,7 +1702,28 @@
     if (b && b.type !== 'submit') handleAuth(b.dataset.auth);
   });
 
+  if (location.search) {
+    pendingLink = location.href;
+    history.replaceState(null, '', location.pathname);
+  }
+
   render();
+
+  if (swSupported) {
+    navigator.serviceWorker.register('sw.js').then((reg) => {
+      swReg = reg;
+      return navigator.serviceWorker.ready;
+    }).then((reg) => { swReg = reg; return refreshPushState(); }).catch((err) => console.warn('Service worker', err));
+    navigator.serviceWorker.addEventListener('message', (e) => {
+      if (e.data?.type === 'alarm-open') {
+        if (sb && !cloud.user && !cloud.localOnly) pendingLink = e.data.url;
+        else handleLink(e.data.url);
+      }
+    });
+  }
+  setInterval(checkAlarms, 15000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkAlarms(); });
+  setTimeout(checkAlarms, 1500);
 
   if (sb) {
     sb.auth.onAuthStateChange((event, session) => {
@@ -1378,6 +1740,8 @@
         if (user && cloud.user?.id !== user.id) {
           cloud.checking = false;
           await syncOnSignIn(user);
+          refreshPushState().catch(() => {});
+          checkAlarms();
         } else if (!user && (cloud.user || cloud.checking)) {
           const wasSignedIn = !!cloud.user;
           cloud.checking = false;
