@@ -7,17 +7,25 @@ Abra `index.html` no navegador. Não precisa de instalação nem de servidor. Os
 ## Telas
 
 - **Dia**: quatro marcações (entrada, saída para almoço, volta e saída), o botão "Registrar agora", o tipo do dia (trabalho, feriado, férias, atestado, folga compensatória) e uma observação. Mostra quanto você trabalhou e o saldo do dia em relação à jornada.
+- **Dia** também tem o botão "Preencher com o horário padrão", que copia o horário configurado para aquele dia da semana.
 - **Mês**: horas trabalhadas, contratadas, diferença e banco acumulado, com a lista de todos os dias. Dá para ajustar as horas contratadas do mês ou lançar um total manual, para meses controlados fora do app.
+  - **Selecionar**: marque vários dias (ou use "Dias de trabalho", "Todos", "Sem marcações") e aplique o horário padrão de cada dia ou horários personalizados de uma vez. Também dá para apagar as marcações dos dias selecionados.
 - **Ano**: o gráfico da evolução do saldo (passe o mouse ou toque num mês para ver o saldo até ali) e a tabela mês a mês, no mesmo formato da planilha.
 - **Relatório**: anual ou mensal, com resumo, gráfico, tabela, marcações diárias e campos de assinatura. Pode ser impresso ou salvo em PDF, e exportado em `.csv` (abre no Excel ou no Google Planilhas).
+
+## Horário padrão
+
+Em Ajustes, cada dia da semana tem seu próprio horário (entrada, almoço, volta e saída) e pode ser marcado como folga. Exemplo: segunda a quinta das 08:00 às 17:00 e sexta até 16:00. O botão "Copiar para terça a sexta" replica o horário de segunda.
+
+A duração desse horário é a jornada esperada do dia: ela define o saldo diário, o esperado no mês em andamento e as horas creditadas em feriados, férias e atestados.
 
 ## Regras de cálculo
 
 - Diferença do mês = horas trabalhadas − horas contratadas (padrão de 160h00, ajustável em Ajustes ou por mês).
 - Total acumulado = acumulado do mês anterior + diferença.
-- No mês em andamento, a comparação é com o esperado até hoje: dias úteis × jornada diária.
+- No mês em andamento, a comparação é com o esperado até hoje: a soma da jornada de cada dia de trabalho até hoje.
 - Meses futuros entram como contrato cumprido (diferença 0h00) e aparecem em cinza.
-- Feriado, férias e atestado contam como uma jornada diária cumprida. Folga compensatória desconta do banco.
+- Feriado, férias e atestado contam a jornada daquele dia como cumprida. Folga compensatória desconta do banco.
 - O saldo inicial do ano pode ser digitado ou vir automaticamente do saldo final do ano anterior.
 
 Os dados de janeiro a novembro de 2026 e o saldo de 15h30 vindo de 2025 já vêm carregados a partir da planilha original.

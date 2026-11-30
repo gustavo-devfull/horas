@@ -55,12 +55,19 @@
   const parseISO = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
   const ymKey = (y, m) => `${y}-${pad(m)}`;
   const todayISO = () => iso(new Date());
-  const isWeekday = (d) => d.getDay() !== 0 && d.getDay() !== 6;
   const daysIn = (y, m) => new Date(y, m, 0).getDate();
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const cls = (min) => (min > 0 ? 'pos' : min < 0 ? 'neg' : '');
 
   // ---------- State ----------
+
+  const STD = ['08:00', '12:00', '13:00', '17:00'];
+  const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
+
+  /** Horário padrão por dia da semana (0 = domingo). null = folga. */
+  function defaultSchedule() {
+    return { 0: null, 1: [...STD], 2: [...STD], 3: [...STD], 4: [...STD], 5: [...STD], 6: null };
+  }
 
   function seed() {
     // Valores da planilha de 2026 (janeiro a novembro) e saldo trazido de 2025.
@@ -68,7 +75,7 @@
     const months = {};
     worked.forEach((w, i) => { months[ymKey(2026, i + 1)] = { manual: parseDur(w) }; });
     return {
-      settings: { name: '', company: '', daily: 480, contract: 9600 },
+      settings: { name: '', company: '', daily: 480, contract: 9600, schedule: defaultSchedule() },
       opening: { 2026: parseDur('15h30') },
       months,
       days: {},
@@ -98,27 +105,43 @@
     year: now.getFullYear(),
     report: { scope: 'year', detail: true },
     sel: null, // Set de dias selecionados na tela Mês (null = fora do modo seleção)
-    bulk: { t: ['08:00', '12:00', '13:00', '17:00'], type: 'keep' },
+    bulk: { mode: 'standard', t: [...(state.settings.schedule?.[1] || STD)], type: 'keep' },
   };
 
   // ---------- Calculations ----------
 
   function blankDay() { return { t: ['', '', '', ''], type: 'work', note: '' }; }
 
-  function dayCalc(entry, date) {
-    const daily = state.settings.daily;
-    const expected = isWeekday(date) ? daily : 0;
-    if (!entry) return { worked: 0, credit: 0, total: 0, expected, diff: null, has: false };
-    const t = entry.t.map(toMin);
-    let worked = 0;
+  /** Minutos somando os pares entrada/saída de uma lista de 4 horários. */
+  function pairsMinutes(arr) {
+    const t = arr.map(toMin);
+    let total = 0;
     for (let i = 0; i < 4; i += 2) {
       if (t[i] != null && t[i + 1] != null) {
         let d = t[i + 1] - t[i];
         if (d < 0) d += 1440;
-        worked += d;
+        total += d;
       }
     }
-    const credit = TYPES[entry.type]?.credit ? daily : 0;
+    return total;
+  }
+
+  const schedFor = (date) => state.settings.schedule?.[date.getDay()] || null;
+  const expectedFor = (date) => { const s = schedFor(date); return s ? pairsMinutes(s) : 0; };
+  const schedText = (sch) => {
+    if (!sch) return 'Folga';
+    const parts = [];
+    if (sch[0] || sch[1]) parts.push(`${sch[0] || '--:--'}–${sch[1] || '--:--'}`);
+    if (sch[2] || sch[3]) parts.push(`${sch[2] || '--:--'}–${sch[3] || '--:--'}`);
+    return parts.join(', ') || 'Sem horários';
+  };
+  const weeklyMinutes = () => WEEK_ORDER.reduce((a, d) => a + (state.settings.schedule?.[d] ? pairsMinutes(state.settings.schedule[d]) : 0), 0);
+
+  function dayCalc(entry, date) {
+    const expected = expectedFor(date);
+    if (!entry) return { worked: 0, credit: 0, total: 0, expected, diff: null, has: false };
+    const worked = pairsMinutes(entry.t);
+    const credit = TYPES[entry.type]?.credit ? expected : 0;
     const total = worked + credit;
     const has = entry.t.some(Boolean) || entry.type !== 'work';
     return { worked, credit, total, expected, diff: has ? total - expected : null, has };
@@ -273,7 +296,7 @@
       <div class="group">
         <label class="row chev"><span>Tipo</span><select data-field="type">${typeOpts}</select></label>
       </div>
-      <p class="group-foot">Feriado, férias e atestado contam ${fmt(state.settings.daily)} como cumpridas.</p>
+      <p class="group-foot">Feriado, férias e atestado contam a jornada do dia como cumprida${expectedFor(date) ? ` (${fmt(expectedFor(date))})` : ''}.</p>
 
       <p class="group-title">Observação</p>
       <div class="group"><textarea class="note" data-field="note" placeholder="Ex.: reunião até mais tarde, consulta médica…">${esc(entry.note)}</textarea></div>
@@ -283,10 +306,17 @@
   }
 
   function punchButton() {
-    if (ui.date !== todayISO()) return '';
     const e = state.days[ui.date] || blankDay();
-    const i = e.t.findIndex((v) => !v);
-    return i >= 0 ? `<button class="btn" style="margin-top:12px" data-action="punch">Registrar ${SLOTS[i].toLowerCase()} agora</button>` : '';
+    const sch = schedFor(parseISO(ui.date));
+    let html = '';
+    if (ui.date === todayISO()) {
+      const i = e.t.findIndex((v) => !v);
+      if (i >= 0) html += `<button class="btn" style="margin-top:12px" data-action="punch">Registrar ${SLOTS[i].toLowerCase()} agora</button>`;
+    }
+    if (sch && sch.join() !== e.t.join()) {
+      html += `<button class="btn secondary" style="margin-top:10px" data-action="fill-standard">Preencher com o horário padrão<small class="btn-sub">${schedText(sch)}</small></button>`;
+    }
+    return html;
   }
 
   function weekStrip() {
@@ -294,14 +324,13 @@
     const start = new Date(sel);
     start.setDate(sel.getDate() - ((sel.getDay() + 6) % 7)); // segunda-feira
     const tk = todayISO();
-    const daily = state.settings.daily;
     let html = '';
     for (let i = 0; i < 7; i++) {
       const d = new Date(start);
       d.setDate(start.getDate() + i);
       const k = iso(d);
       const c = dayCalc(state.days[k], d);
-      const h = Math.min(1, c.total / (daily * 1.25));
+      const h = Math.min(1, c.total / ((c.expected || 480) * 1.25));
       const tone = !c.has ? '' : c.diff > 0 ? 'over' : c.diff < 0 ? 'under' : '';
       html += `<button data-goto="${k}" class="${k === tk ? 'is-today' : ''} ${k === ui.date ? 'is-selected' : ''}" aria-label="${WD_LONG[d.getDay()]}, ${d.getDate()}${c.has ? `, ${fmt(c.total)}` : ''}" ${k === ui.date ? 'aria-current="date"' : ''}>
         <span class="wd">${WD_SHORT[d.getDay()].charAt(0)}</span>
@@ -359,7 +388,7 @@
         if (e.type !== 'work') times = `<em>${TYPES[e.type].label}</em>${times ? ', ' + times : ''}`;
         if (!times && e.note) times = esc(e.note);
       }
-      const weekend = !isWeekday(d.date);
+      const weekend = !c.expected;
       const on = ui.sel?.has(d.key);
       const attrs = ui.sel ? `data-toggle-day="${d.key}" role="checkbox" aria-checked="${on ? 'true' : 'false'}"` : `data-goto-day="${d.key}"`;
       return `<button class="day-row ${weekend ? 'weekend' : ''} ${d.key === tk ? 'is-today' : ''} ${on ? 'is-on' : ''}" ${attrs}>
@@ -401,7 +430,7 @@
         <button class="text-btn strong" data-action="${ui.sel ? 'sel-done' : 'sel-start'}">${ui.sel ? 'Concluir' : 'Selecionar'}</button>
       </div>
       ${ui.sel ? `<div class="chips">
-        <button data-action="sel-weekdays">Dias úteis</button>
+        <button data-action="sel-weekdays">Dias de trabalho</button>
         <button data-action="sel-all">Todos</button>
         <button data-action="sel-empty">Sem marcações</button>
         <button data-action="sel-none">Nenhum</button>
@@ -415,15 +444,23 @@
   function bulkPanel(mo) {
     const typeOpts = [['keep', 'Manter o tipo de cada dia'], ...Object.entries(TYPES).map(([k, v]) => [k, v.label])]
       .map(([k, l]) => `<option value="${k}" ${ui.bulk.type === k ? 'selected' : ''}>${l}</option>`).join('');
-    const slots = SLOTS.map((label, i) => `
-      <label class="row"><span>${label}</span><input type="time" data-bulk-slot="${i}" value="${esc(ui.bulk.t[i])}" aria-label="${label} para os dias selecionados"></label>`).join('');
+    const custom = ui.bulk.mode === 'custom';
+    const slots = custom ? SLOTS.map((label, i) => `
+      <label class="row"><span>${label}</span><input type="time" data-bulk-slot="${i}" value="${esc(ui.bulk.t[i])}" aria-label="${label} para os dias selecionados"></label>`).join('') : '';
     return `
       <div class="bulk" id="bulk">
         <p class="group-title">Novos horários</p>
-        <div class="group">${slots}
+        <div class="group">
+          <label class="row chev"><span>Horários</span><select data-bulk-mode>
+            <option value="standard" ${custom ? '' : 'selected'}>Horário padrão de cada dia</option>
+            <option value="custom" ${custom ? 'selected' : ''}>Personalizados</option>
+          </select></label>
+          ${slots}
           <label class="row chev"><span>Tipo</span><select data-bulk-type>${typeOpts}</select></label>
         </div>
-        <p class="group-foot">Os horários preenchidos substituem os dos dias selecionados. Campo vazio mantém o horário que o dia já tem.</p>
+        <p class="group-foot">${custom
+          ? 'Os horários preenchidos substituem os dos dias selecionados. Campo vazio mantém o horário que o dia já tem.'
+          : 'Cada dia recebe o horário padrão do seu dia da semana, definido em Ajustes. Dias de folga mantêm o que já têm.'}</p>
         ${mo.manual != null ? `<div class="notice">${MONTHS[ui.m - 1]} está com total manual, então as marcações não entram no saldo.<br><button class="text-btn" data-action="clear-manual" data-ym="${ymKey(ui.y, ui.m)}">Usar as marcações diárias</button></div>` : ''}
         <p class="group-title">Toque nos dias para marcar</p>
       </div>`;
@@ -441,7 +478,8 @@
     const keys = [...ui.sel];
     for (const k of keys) {
       const cur = state.days[k] ? { ...state.days[k], t: [...state.days[k].t] } : blankDay();
-      ui.bulk.t.forEach((v, i) => { if (v) cur.t[i] = v; });
+      if (ui.bulk.mode === 'custom') ui.bulk.t.forEach((v, i) => { if (v) cur.t[i] = v; });
+      else { const sch = schedFor(parseISO(k)); if (sch) cur.t = [...sch]; }
       if (ui.bulk.type !== 'keep') cur.type = ui.bulk.type;
       if (!cur.t.some(Boolean) && cur.type === 'work' && !cur.note.trim()) delete state.days[k];
       else state.days[k] = cur;
@@ -612,14 +650,14 @@
     const manual = state.months[ymKey(y, m)]?.manual != null;
     const rows = days.map((d) => {
       const e = d.entry, c = d.calc;
-      const weekend = !isWeekday(d.date);
+      const weekend = !c.expected;
       if (!c.has && (weekend || manual)) return '';
       return `<tr class="${weekend ? 'weekend' : ''}">
         <td>${pad(d.date.getDate())}/${pad(m)} ${WD_SHORT[d.date.getDay()]}</td>
         <td>${e?.t[0] || ''}</td><td>${e?.t[1] || ''}</td><td>${e?.t[2] || ''}</td><td>${e?.t[3] || ''}</td>
         <td class="left">${e && e.type !== 'work' ? TYPES[e.type].label : ''}</td>
         <td>${c.has ? fmt(c.total) : ''}</td>
-        <td class="${c.has ? cls(c.diff) : 'muted'}">${c.has ? fmt(c.diff, { plus: true }) : (isWeekday(d.date) && d.key < todayISO() ? 'sem registro' : '')}</td>
+        <td class="${c.has ? cls(c.diff) : 'muted'}">${c.has ? fmt(c.diff, { plus: true }) : (c.expected && d.key < todayISO() ? 'sem registro' : '')}</td>
         <td class="note left">${esc(e?.note || '')}</td>
       </tr>`;
     }).join('');
@@ -639,7 +677,7 @@
     const who = `<div class="who">
       <div><span>Colaborador</span><b>${esc(st.name) || '—'}</b></div>
       ${st.company ? `<div><span>Empresa</span><b>${esc(st.company)}</b></div>` : ''}
-      <div><span>Jornada</span><b>${fmt(st.daily)} por dia, ${fmt(st.contract)} por mês</b></div>
+      <div><span>Jornada</span><b>${fmt(weeklyMinutes())} por semana, ${fmt(st.contract)} por mês</b></div>
     </div>`;
 
     if (scope === 'month') {
@@ -704,7 +742,7 @@
         <p class="group-title">Período</p>
         <div class="group">
           <label class="row chev"><span>Abrangência</span><select data-report="scope"><option value="year" ${scope === 'year' ? 'selected' : ''}>Ano inteiro</option><option value="month" ${scope === 'month' ? 'selected' : ''}>Um mês</option></select></label>
-          ${scope === 'month' ? `<label class="row chev"><span>Mês</span><select data-report="month">${monthOpts}</select></label>` : `<label class="row"><span>Incluir marcações diárias</span><input type="checkbox" data-report="detail" ${detail ? 'checked' : ''} style="width:22px;height:22px;flex:none;accent-color:var(--green)"></label>`}
+          ${scope === 'month' ? `<label class="row chev"><span>Mês</span><select data-report="month">${monthOpts}</select></label>` : `<label class="row"><span>Incluir marcações diárias</span><input type="checkbox" class="switch" data-report="detail" ${detail ? 'checked' : ''}></label>`}
         </div>
         ${!state.settings.name ? '<p class="group-foot">Adicione seu nome em Ajustes para ele aparecer no relatório.</p>' : ''}
         <div class="btn-row">
@@ -827,6 +865,11 @@
         toast('Horário registrado');
         break;
       }
+      case 'fill-standard': {
+        const sch = schedFor(parseISO(ui.date));
+        if (sch) { updateEntry((en) => { en.t = [...sch]; }); render(); toast('Horário padrão aplicado'); }
+        break;
+      }
       case 'clear-day':
         if (confirm('Apagar as marcações deste dia?')) { delete state.days[ui.date]; save(); render(); toast('Dia apagado'); }
         break;
@@ -838,8 +881,8 @@
       case 'sel-start': ui.sel = new Set(); render(); $('.list-head')?.scrollIntoView({ block: 'start', behavior: 'smooth' }); break;
       case 'sel-done': ui.sel = null; render(); break;
       case 'sel-all': ui.sel = new Set(monthDays(ui.y, ui.m).map((d) => d.key)); render(); break;
-      case 'sel-weekdays': ui.sel = new Set(monthDays(ui.y, ui.m).filter((d) => isWeekday(d.date)).map((d) => d.key)); render(); break;
-      case 'sel-empty': ui.sel = new Set(monthDays(ui.y, ui.m).filter((d) => isWeekday(d.date) && !d.calc.has).map((d) => d.key)); render(); break;
+      case 'sel-weekdays': ui.sel = new Set(monthDays(ui.y, ui.m).filter((d) => d.calc.expected > 0).map((d) => d.key)); render(); break;
+      case 'sel-empty': ui.sel = new Set(monthDays(ui.y, ui.m).filter((d) => d.calc.expected > 0 && !d.calc.has).map((d) => d.key)); render(); break;
       case 'sel-none': ui.sel = new Set(); render(); break;
       case 'bulk-apply': {
         const n = applyBulk();
@@ -876,6 +919,7 @@
     }
     if (el.dataset.bulkSlot != null) { ui.bulk.t[+el.dataset.bulkSlot] = el.value; return; }
     if (el.hasAttribute('data-bulk-type')) { ui.bulk.type = el.value; return; }
+    if (el.hasAttribute('data-bulk-mode')) { ui.bulk.mode = el.value; render(); return; }
     if (el.dataset.monthField) {
       const k = ymKey(ui.y, ui.m);
       const v = parseDur(el.value);
@@ -928,18 +972,60 @@
   document.querySelector('[data-action="open-settings"]').addEventListener('click', () => {
     dlg.querySelectorAll('[data-setting]').forEach((inp) => {
       const k = inp.dataset.setting;
-      inp.value = (k === 'daily' || k === 'contract') ? fmt(state.settings[k]) : state.settings[k] || '';
+      inp.value = k === 'contract' ? fmt(state.settings[k]) : state.settings[k] || '';
     });
+    renderSchedule();
     dlg.showModal();
   });
   dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
   dlg.addEventListener('close', render);
 
+  // Editor do horário padrão por dia da semana
+  const openDays = new Set();
+  function renderSchedule() {
+    const box = $('#schedule-editor');
+    const sc = state.settings.schedule;
+    box.innerHTML = WEEK_ORDER.map((d) => {
+      const sch = sc[d];
+      const slots = sch ? SLOTS.map((label, i) => `
+        <label class="row"><span>${label}</span><input type="time" data-sched-day="${d}" data-sched-slot="${i}" value="${esc(sch[i])}"></label>`).join('') : '';
+      return `<details class="sched" data-day="${d}" ${openDays.has(d) ? 'open' : ''}>
+        <summary class="row"><span>${WD_LONG[d]}</span><span class="value">${schedText(sch)}${sch ? ` <span class="dur">${fmt(pairsMinutes(sch))}</span>` : ''}</span></summary>
+        <div class="sched-body">
+          <label class="row"><span>Dia de trabalho</span><input type="checkbox" class="switch" data-sched-toggle="${d}" ${sch ? 'checked' : ''}></label>
+          ${slots}
+          ${sch && d === 1 ? '<button type="button" class="row link" data-action="copy-monday">Copiar para terça a sexta</button>' : ''}
+        </div>
+      </details>`;
+    }).join('');
+    $('#schedule-total').textContent = `Total semanal: ${fmt(weeklyMinutes())}. Esse horário preenche os dias com um toque e define a jornada esperada de cada dia.`;
+  }
+  $('#schedule-editor').addEventListener('toggle', (e) => {
+    const d = +e.target.dataset.day;
+    if (e.target.open) openDays.add(d); else openDays.delete(d);
+  }, true);
+
   dlg.addEventListener('change', (e) => {
     const el = e.target;
+    if (el.dataset.schedToggle != null) {
+      const d = +el.dataset.schedToggle;
+      state.settings.schedule[d] = el.checked ? [...(state.settings.schedule[1] || STD)] : null;
+      save(); renderSchedule();
+      return;
+    }
+    if (el.dataset.schedDay != null) {
+      const d = +el.dataset.schedDay;
+      const sch = state.settings.schedule[d];
+      sch[+el.dataset.schedSlot] = el.value;
+      save();
+      // Atualiza só o resumo, para não tirar o foco do campo que está sendo editado.
+      $(`details[data-day="${d}"] summary .value`).innerHTML = `${schedText(sch)} <span class="dur">${fmt(pairsMinutes(sch))}</span>`;
+      $('#schedule-total').textContent = `Total semanal: ${fmt(weeklyMinutes())}. Esse horário preenche os dias com um toque e define a jornada esperada de cada dia.`;
+      return;
+    }
     if (el.dataset.setting) {
       const k = el.dataset.setting;
-      if (k === 'daily' || k === 'contract') {
+      if (k === 'contract') {
         const v = parseDur(el.value);
         if (v == null || Number.isNaN(v) || v <= 0) { toast('Use o formato 8h00'); el.value = fmt(state.settings[k]); return; }
         state.settings[k] = v;
@@ -964,6 +1050,12 @@
   dlg.addEventListener('click', (e) => {
     const a = e.target.closest('[data-action]');
     if (!a) return;
+    if (a.dataset.action === 'copy-monday') {
+      const mon = state.settings.schedule[1];
+      [2, 3, 4, 5].forEach((d) => { state.settings.schedule[d] = [...mon]; });
+      save(); renderSchedule(); toast('Horário copiado para terça a sexta');
+      return;
+    }
     if (a.dataset.action === 'export-json') {
       download(`banco-de-horas-backup-${todayISO()}.json`, JSON.stringify(state, null, 2), 'application/json');
       toast('Backup salvo');

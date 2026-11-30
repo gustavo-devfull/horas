@@ -43,12 +43,15 @@
         <label class="row"><span>Empresa</span><input type="text" data-setting="company" placeholder="Opcional" autocomplete="organization"></label>
       </div>
 
-      <p class="group-title">Jornada</p>
+      <p class="group-title">Horário padrão</p>
+      <div class="group" id="schedule-editor"></div>
+      <p class="group-foot" id="schedule-total"></p>
+
+      <p class="group-title">Contrato</p>
       <div class="group">
-        <label class="row"><span>Jornada diária</span><input type="text" inputmode="text" data-setting="daily" placeholder="8h00"></label>
         <label class="row"><span>Horas contratadas por mês</span><input type="text" inputmode="text" data-setting="contract" placeholder="160h00"></label>
       </div>
-      <p class="group-foot">Férias, feriados e atestados contam como uma jornada diária cumprida. Folga compensatória desconta do banco.</p>
+      <p class="group-foot">Férias, feriados e atestados contam a jornada do dia como cumprida. Folga compensatória desconta do banco.</p>
 
       <p class="group-title">Dados</p>
       <div class="group">
