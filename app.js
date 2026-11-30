@@ -94,7 +94,7 @@
   }
 
   let state = load();
-  const save = () => localStorage.setItem(KEY, JSON.stringify(state));
+  const save = () => { localStorage.setItem(KEY, JSON.stringify(state)); schedulePush(); };
 
   const now = new Date();
   const ui = {
@@ -788,9 +788,285 @@
     toast('Planilha exportada');
   }
 
+  // ---------- Nuvem (Supabase) ----------
+  // O app continua salvando no navegador e envia cada alteração ao Supabase.
+  // Um "retrato" do que já está na nuvem (SNAP_KEY) permite mandar só o que mudou
+  // e guardar alterações feitas sem conexão para enviar depois.
+
+  const CFG = window.BH_CONFIG || {};
+  const sb = window.supabase && CFG.supabaseUrl && CFG.supabaseKey
+    ? window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey)
+    : null;
+  const SNAP_KEY = 'banco-horas:synced';
+  const cloud = {
+    user: null,
+    checking: !!sb,
+    status: 'local',
+    busy: false,
+    again: false,
+    timer: null,
+    localOnly: localStorage.getItem('bh:local-only') === '1',
+  };
+
+  function emptyState() {
+    return { settings: { ...seed().settings }, opening: {}, months: {}, days: {} };
+  }
+
+  function toRows(st) {
+    const days = {}, months = {}, openings = {};
+    Object.keys(st.days).sort().forEach((k) => {
+      const e = st.days[k];
+      days[k] = { day: k, t1: e.t[0] || '', t2: e.t[1] || '', t3: e.t[2] || '', t4: e.t[3] || '', type: e.type, note: e.note || '' };
+    });
+    Object.keys(st.months).sort().forEach((k) => {
+      const m = st.months[k];
+      if (m.manual != null || m.contract != null) months[k] = { ym: k, manual_minutes: m.manual ?? null, contract_minutes: m.contract ?? null };
+    });
+    Object.keys(st.opening).sort().forEach((y) => {
+      if (st.opening[y] != null) openings[y] = { year: Number(y), minutes: st.opening[y] };
+    });
+    const sc = {};
+    for (let d = 0; d < 7; d++) sc[d] = st.settings.schedule?.[d] || null;
+    return {
+      settings: { name: st.settings.name || '', company: st.settings.company || '', contract_minutes: st.settings.contract, schedule: sc },
+      days, months, openings,
+    };
+  }
+
+  function fromRemote(r) {
+    const st = emptyState();
+    if (r.settings) {
+      st.settings = { ...st.settings, name: r.settings.name, company: r.settings.company, contract: r.settings.contract_minutes, schedule: r.settings.schedule };
+    }
+    r.days.forEach((d) => { st.days[d.day] = { t: [d.t1, d.t2, d.t3, d.t4], type: d.type, note: d.note }; });
+    r.months.forEach((m) => { st.months[m.ym] = { manual: m.manual_minutes, contract: m.contract_minutes }; });
+    r.openings.forEach((o) => { st.opening[o.year] = o.minutes; });
+    return st;
+  }
+
+  const readSnap = () => { try { return JSON.parse(localStorage.getItem(SNAP_KEY)); } catch (e) { return null; } };
+  const writeSnap = (owner, data) => localStorage.setItem(SNAP_KEY, JSON.stringify({ owner, data }));
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+  function setStatus(st) {
+    cloud.status = st;
+    const el = $('#sync');
+    if (!el) return;
+    const text = { synced: 'Salvo na nuvem', syncing: 'Salvando…', offline: 'Sem conexão', error: 'Não foi possível salvar', local: '' }[st] || '';
+    el.textContent = text;
+    el.dataset.state = st;
+    el.hidden = !text;
+  }
+
+  function schedulePush() {
+    if (!sb || !cloud.user) return;
+    setStatus('syncing');
+    clearTimeout(cloud.timer);
+    cloud.timer = setTimeout(pushChanges, 600);
+  }
+
+  async function pushChanges() {
+    if (!sb || !cloud.user) return;
+    if (cloud.busy) { cloud.again = true; return; }
+    cloud.busy = true;
+    setStatus('syncing');
+    const uid = cloud.user.id;
+    try {
+      const snap = readSnap();
+      const prev = snap && snap.owner === uid ? snap.data : { settings: null, days: {}, months: {}, openings: {} };
+      const cur = toRows(state);
+      const ops = [];
+      if (!same(prev.settings, cur.settings)) ops.push(sb.from('bh_settings').upsert({ user_id: uid, ...cur.settings }));
+      for (const [table, col, part] of [['bh_days', 'day', 'days'], ['bh_months', 'ym', 'months'], ['bh_openings', 'year', 'openings']]) {
+        const up = Object.keys(cur[part]).filter((k) => !same(cur[part][k], prev[part][k])).map((k) => ({ user_id: uid, ...cur[part][k] }));
+        const del = Object.keys(prev[part]).filter((k) => !(k in cur[part])).map((k) => (part === 'openings' ? Number(k) : k));
+        for (let i = 0; i < up.length; i += 500) ops.push(sb.from(table).upsert(up.slice(i, i + 500)));
+        if (del.length) ops.push(sb.from(table).delete().eq('user_id', uid).in(col, del));
+      }
+      const res = await Promise.all(ops);
+      const failed = res.find((r) => r.error);
+      if (failed) throw failed.error;
+      writeSnap(uid, cur);
+      setStatus('synced');
+    } catch (err) {
+      console.warn('Falha ao salvar na nuvem', err);
+      setStatus(navigator.onLine ? 'error' : 'offline');
+    } finally {
+      cloud.busy = false;
+      if (cloud.again) { cloud.again = false; pushChanges(); }
+    }
+  }
+
+  async function fetchAll(table) {
+    const out = [];
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await sb.from(table).select('*').range(from, from + 999);
+      if (error) throw error;
+      out.push(...data);
+      if (data.length < 1000) return out;
+    }
+  }
+
+  async function pullRemote() {
+    const [settings, days, months, openings] = await Promise.all([
+      sb.from('bh_settings').select('*').maybeSingle().then((r) => { if (r.error) throw r.error; return r.data; }),
+      fetchAll('bh_days'), fetchAll('bh_months'), fetchAll('bh_openings'),
+    ]);
+    return { settings, days, months, openings };
+  }
+
+  /** Ao entrar: envia o que ficou pendente, depois traz a versão da nuvem. */
+  async function syncOnSignIn(user) {
+    cloud.user = user;
+    cloud.localOnly = false;
+    localStorage.removeItem('bh:local-only');
+    setStatus('syncing');
+    try {
+      const snap = readSnap();
+      if (snap && snap.owner === user.id) await pushChanges();
+      const remote = await pullRemote();
+      const empty = !remote.settings && !remote.days.length && !remote.months.length && !remote.openings.length;
+      if (empty) {
+        // Primeira vez nesta conta: os dados deste aparelho vão para a nuvem.
+        localStorage.removeItem(SNAP_KEY);
+        await pushChanges();
+        if (cloud.status === 'synced') toast('Seus dados foram enviados para a nuvem');
+      } else {
+        state = fromRemote(remote);
+        localStorage.setItem(KEY, JSON.stringify(state));
+        writeSnap(user.id, toRows(state));
+        setStatus('synced');
+      }
+    } catch (err) {
+      console.warn('Falha ao carregar da nuvem', err);
+      setStatus(navigator.onLine ? 'error' : 'offline');
+    }
+    render();
+  }
+
+  /** Ao voltar para o app: envia pendências e atualiza com o que mudou em outros aparelhos. */
+  async function refreshFromCloud() {
+    if (!sb || !cloud.user || cloud.busy || dlg.open) return;
+    await pushChanges();
+    if (cloud.status !== 'synced') return;
+    try {
+      const remote = await pullRemote();
+      const next = fromRemote(remote);
+      if (!same(toRows(next), toRows(state))) {
+        state = next;
+        localStorage.setItem(KEY, JSON.stringify(state));
+        writeSnap(cloud.user.id, toRows(state));
+        if (!document.activeElement?.matches('input, textarea, select')) render();
+      }
+    } catch (err) { console.warn(err); }
+  }
+
+  const AUTH_ERRORS = {
+    invalid_credentials: 'E-mail ou senha incorretos.',
+    email_not_confirmed: 'Confirme seu e-mail pelo link que enviamos antes de entrar.',
+    user_already_exists: 'Já existe uma conta com esse e-mail. Use Entrar.',
+    weak_password: 'A senha precisa ter pelo menos 6 caracteres.',
+    over_email_send_rate_limit: 'Muitos e-mails enviados. Aguarde alguns minutos e tente de novo.',
+    over_request_rate_limit: 'Muitas tentativas. Aguarde alguns minutos e tente de novo.',
+    validation_failed: 'Confira o e-mail digitado.',
+    email_address_invalid: 'Confira o e-mail digitado.',
+    signup_disabled: 'A criação de contas está desativada neste projeto.',
+  };
+  const authError = (err) => AUTH_ERRORS[err?.code] || (navigator.onLine ? `Não foi possível concluir: ${err?.message || 'erro desconhecido'}.` : 'Sem conexão com a internet.');
+  const redirectURL = () => (location.protocol.startsWith('http') ? location.href.split('#')[0] : undefined);
+
+  function viewAuth() {
+    return `
+      <form class="auth" id="auth-form" novalidate>
+        <h2>Entre para salvar suas horas</h2>
+        <p class="auth-lead">Com uma conta, seus registros ficam guardados na nuvem e aparecem em qualquer aparelho.</p>
+        <div class="group">
+          <label class="row"><span>E-mail</span><input type="email" id="auth-email" autocomplete="email" placeholder="voce@exemplo.com" required></label>
+          <label class="row"><span>Senha</span><input type="password" id="auth-pass" autocomplete="current-password" placeholder="Mínimo de 6 caracteres" minlength="6" required></label>
+        </div>
+        <p class="group-foot" id="auth-msg" role="alert"></p>
+        <button class="btn" type="submit" data-auth="signin">Entrar</button>
+        <button class="btn secondary" type="button" data-auth="signup" style="margin-top:10px">Criar conta</button>
+        <div class="auth-links">
+          <button class="text-btn" type="button" data-auth="reset">Esqueci minha senha</button>
+          <button class="text-btn" type="button" data-auth="local">Continuar sem conta</button>
+        </div>
+      </form>`;
+  }
+
+  async function handleAuth(kind) {
+    const email = $('#auth-email')?.value.trim();
+    const password = $('#auth-pass')?.value || '';
+    const msg = $('#auth-msg');
+    const say = (t, ok = false) => { msg.textContent = t; msg.classList.toggle('neg', !ok); };
+    if (kind === 'local') {
+      cloud.localOnly = true;
+      localStorage.setItem('bh:local-only', '1');
+      render();
+      return;
+    }
+    if (!email) { say('Digite seu e-mail.'); $('#auth-email').focus(); return; }
+    if (kind === 'reset') {
+      const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: redirectURL() });
+      say(error ? authError(error) : `Enviamos um link para ${email} criar uma nova senha.`, !error);
+      return;
+    }
+    if (password.length < 6) { say('A senha precisa ter pelo menos 6 caracteres.'); $('#auth-pass').focus(); return; }
+    const buttons = document.querySelectorAll('#auth-form button');
+    buttons.forEach((b) => { b.disabled = true; });
+    say(kind === 'signup' ? 'Criando conta…' : 'Entrando…', true);
+    try {
+      if (kind === 'signup') {
+        const { data, error } = await sb.auth.signUp({ email, password, options: { emailRedirectTo: redirectURL() } });
+        if (error) return say(authError(error));
+        if (!data.session) return say(`Enviamos um link de confirmação para ${email}. Depois de confirmar, volte aqui e entre.`, true);
+      } else {
+        const { error } = await sb.auth.signInWithPassword({ email, password });
+        if (error) return say(authError(error));
+      }
+    } finally {
+      buttons.forEach((b) => { b.disabled = false; });
+    }
+  }
+
+  async function signOut() {
+    if (cloud.status !== 'synced' && cloud.user) {
+      await pushChanges();
+      if (cloud.status !== 'synced' && !confirm('Algumas alterações ainda não foram salvas na nuvem e serão perdidas. Sair mesmo assim?')) return;
+    }
+    await sb.auth.signOut();
+  }
+
+  function resetLocalAfterSignOut() {
+    cloud.user = null;
+    state = emptyState();
+    localStorage.removeItem(KEY);
+    localStorage.removeItem(SNAP_KEY);
+    setStatus('local');
+  }
+
+  function accountBox() {
+    if (!sb) return '<div class="group"><div class="row"><span>Nuvem não configurada</span></div></div><p class="group-foot">Preencha config.js com a URL e a chave do Supabase.</p>';
+    if (cloud.user) {
+      return `<div class="group">
+          <div class="row"><span>Conta</span><span class="value">${esc(cloud.user.email)}</span></div>
+          <button type="button" class="row link danger" data-action="sign-out">Sair</button>
+        </div>
+        <p class="group-foot">Seus dados são salvos no Supabase e sincronizados entre aparelhos.</p>`;
+    }
+    return `<div class="group"><button type="button" class="row link" data-action="sign-in">Entrar ou criar conta</button></div>
+      <p class="group-foot">Sem conta, os dados ficam só neste navegador.</p>`;
+  }
+
   // ---------- Render & events ----------
 
   function render() {
+    const gate = sb && !cloud.user && !cloud.localOnly;
+    document.body.classList.toggle('signed-out', !!gate);
+    if (gate) {
+      view.innerHTML = cloud.checking ? '<p class="loading">Carregando…</p>' : viewAuth();
+      return;
+    }
     document.querySelectorAll('.segmented [data-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === ui.tab)));
     const views = { day: viewDay, month: viewMonth, year: viewYear, report: viewReport };
     view.innerHTML = (views[ui.tab] || viewDay)();
@@ -975,6 +1251,7 @@
       inp.value = k === 'contract' ? fmt(state.settings[k]) : state.settings[k] || '';
     });
     renderSchedule();
+    $('#account-box').innerHTML = accountBox();
     dlg.showModal();
   });
   dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
@@ -1050,6 +1327,13 @@
   dlg.addEventListener('click', (e) => {
     const a = e.target.closest('[data-action]');
     if (!a) return;
+    if (a.dataset.action === 'sign-out') { dlg.close(); signOut(); return; }
+    if (a.dataset.action === 'sign-in') {
+      cloud.localOnly = false;
+      localStorage.removeItem('bh:local-only');
+      dlg.close();
+      return;
+    }
     if (a.dataset.action === 'copy-monday') {
       const mon = state.settings.schedule[1];
       [2, 3, 4, 5].forEach((d) => { state.settings.schedule[d] = [...mon]; });
@@ -1060,11 +1344,52 @@
       download(`banco-de-horas-backup-${todayISO()}.json`, JSON.stringify(state, null, 2), 'application/json');
       toast('Backup salvo');
     }
-    if (a.dataset.action === 'reset' && confirm('Apagar todos os lançamentos? Essa ação não pode ser desfeita.')) {
+    if (a.dataset.action === 'reset' && confirm(cloud.user ? 'Apagar todos os lançamentos, inclusive da nuvem? Essa ação não pode ser desfeita.' : 'Apagar todos os lançamentos? Essa ação não pode ser desfeita.')) {
       state = { settings: { ...state.settings }, opening: {}, months: {}, days: {} };
       save(); dlg.close(); toast('Dados apagados');
     }
   });
 
+  // Formulário de login
+  view.addEventListener('submit', (e) => {
+    if (e.target.id !== 'auth-form') return;
+    e.preventDefault();
+    handleAuth('signin');
+  });
+  view.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-auth]');
+    if (b && b.type !== 'submit') handleAuth(b.dataset.auth);
+  });
+
   render();
+
+  if (sb) {
+    sb.auth.onAuthStateChange((event, session) => {
+      // O callback não deve aguardar chamadas ao Supabase; por isso o setTimeout.
+      setTimeout(async () => {
+        if (event === 'PASSWORD_RECOVERY') {
+          const pwd = prompt('Digite a nova senha (mínimo de 6 caracteres):');
+          if (pwd && pwd.length >= 6) {
+            const { error } = await sb.auth.updateUser({ password: pwd });
+            toast(error ? authError(error) : 'Senha alterada');
+          }
+        }
+        const user = session?.user || null;
+        if (user && cloud.user?.id !== user.id) {
+          cloud.checking = false;
+          await syncOnSignIn(user);
+        } else if (!user && (cloud.user || cloud.checking)) {
+          const wasSignedIn = !!cloud.user;
+          cloud.checking = false;
+          if (wasSignedIn) { resetLocalAfterSignOut(); toast('Você saiu da conta'); }
+          render();
+        }
+      }, 0);
+    });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshFromCloud(); });
+    window.addEventListener('online', () => { if (cloud.user) pushChanges(); });
+    window.addEventListener('beforeunload', (e) => {
+      if (cloud.user && (cloud.status === 'syncing' || cloud.busy)) { e.preventDefault(); e.returnValue = ''; }
+    });
+  }
 })();

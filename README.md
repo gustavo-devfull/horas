@@ -2,7 +2,22 @@
 
 App web para controlar horas trabalhadas por dia e por mês e gerar o relatório do banco de horas.
 
-Abra `index.html` no navegador. Não precisa de instalação nem de servidor. Os dados ficam salvos no próprio navegador (localStorage).
+Abra `index.html` no navegador. Não precisa de instalação nem de servidor.
+
+## Dados na nuvem (Supabase)
+
+Ao abrir, o app pede login com e-mail e senha. Com uma conta, os dados ficam no Supabase e aparecem em qualquer aparelho. "Continuar sem conta" mantém tudo só no navegador.
+
+- No primeiro login de uma conta vazia, os dados que estão no aparelho (inclusive os da planilha) são enviados para a nuvem. Se a conta já tiver dados, a versão da nuvem é a que vale.
+- Cada alteração é salva no navegador e enviada ao Supabase logo em seguida. O indicador no topo mostra "Salvo na nuvem", "Salvando…" ou "Sem conexão". Alterações feitas offline são enviadas quando a conexão volta.
+- Ao voltar para o app, ele busca o que mudou em outros aparelhos.
+- A conexão fica em `config.js` (URL do projeto e chave publicável). A chave publicável pode ficar no navegador: cada tabela tem RLS e cada usuário só lê e grava as próprias linhas.
+
+Tabelas (schema `public`): `bh_settings` (nome, empresa, contrato, horário padrão), `bh_days` (marcações de cada dia), `bh_months` (total manual e horas contratadas do mês) e `bh_openings` (saldo inicial de cada ano).
+
+O cadastro exige confirmar o e-mail. O link de confirmação leva para a "Site URL" configurada no Supabase (Authentication → URL Configuration). Coloque ali o endereço onde o app estiver publicado.
+
+A biblioteca `supabase-js` (v2.119.2) fica em `vendor/`.
 
 ## Telas
 

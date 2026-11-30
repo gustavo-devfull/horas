@@ -243,7 +243,7 @@ button { cursor: pointer; }
 }
 .row > span:first-child { flex: none; }
 .row .value { color: var(--label-2); text-align: right; }
-.row input[type="text"], .row input[type="time"], .row select {
+.row input[type="text"], .row input[type="email"], .row input[type="password"], .row input[type="time"], .row select {
   border: 0;
   background: none;
   text-align: right;
@@ -253,7 +253,7 @@ button { cursor: pointer; }
   padding: 0;
   outline: none;
 }
-.row input[type="text"]:focus, .row input[type="time"]:focus { color: var(--blue); }
+.row input[type="text"]:focus, .row input[type="email"]:focus, .row input[type="password"]:focus, .row input[type="time"]:focus { color: var(--blue); }
 .row input::placeholder { color: var(--label-3); }
 .row select { appearance: none; -webkit-appearance: none; text-align-last: right; cursor: pointer; }
 .row.link { color: var(--blue); cursor: pointer; justify-content: flex-start; }
@@ -772,3 +772,49 @@ body:has(.bulk-bar) .toast { bottom: calc(92px + env(safe-area-inset-bottom)); }
 .switch:checked::after { transform: translateX(20px); }
 
 .btn-sub { display: block; font-size: 13px; font-weight: 400; opacity: .75; margin-top: 2px; }
+
+/* ---------- Conta e sincronização ---------- */
+
+.bar-actions { display: flex; align-items: center; gap: 6px; }
+.sync {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--label-2);
+  padding: 4px 10px;
+  border-radius: 12px;
+  background: var(--fill);
+  white-space: nowrap;
+}
+.sync[data-state="synced"]::before {
+  content: "";
+  display: inline-block;
+  width: 7px; height: 7px;
+  border-radius: 50%;
+  background: var(--green);
+  margin-right: 6px;
+  vertical-align: 1px;
+}
+.sync[data-state="offline"], .sync[data-state="error"] { color: var(--red); background: color-mix(in srgb, var(--red) 12%, transparent); }
+
+body.signed-out .segmented,
+body.signed-out .bar-actions { display: none; }
+
+.loading { margin: 48px 0; text-align: center; color: var(--label-2); }
+
+.auth { max-width: 440px; margin: 32px auto 0; }
+.auth h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 28px;
+  line-height: 34px;
+  font-weight: 700;
+}
+.auth-lead { margin: 8px 0 22px; color: var(--label-2); font-size: 17px; line-height: 1.35; }
+.auth .group-foot { min-height: 18px; margin-bottom: 14px; }
+.auth .row input { text-align: right; }
+.auth-links { display: flex; justify-content: space-between; margin-top: 14px; }
+.auth-links .text-btn { font-size: 15px; }
+
+@media (max-width: 520px) {
+  .sync { font-size: 12px; padding: 3px 8px; }
+}
