@@ -1,0 +1,880 @@
+/* Banco de horas — controle diário, mensal e anual com relatório.
+   Sem dependências; os dados ficam no localStorage do navegador. */
+(() => {
+  'use strict';
+
+  const KEY = 'banco-horas:v1';
+  const MONTHS = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+  const WD_SHORT = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+  const WD_LONG = ['Domingo', 'Segunda-feira', 'Terça-feira', 'Quarta-feira', 'Quinta-feira', 'Sexta-feira', 'Sábado'];
+  const SLOTS = ['Entrada', 'Saída para almoço', 'Volta do almoço', 'Saída'];
+  const TYPES = {
+    work: { label: 'Trabalho', credit: false },
+    holiday: { label: 'Feriado', credit: true },
+    vacation: { label: 'Férias', credit: true },
+    medical: { label: 'Atestado', credit: true },
+    off: { label: 'Folga compensatória', credit: false },
+  };
+
+  // ---------- Time helpers ----------
+
+  const pad = (n) => String(n).padStart(2, '0');
+
+  function fmt(min, { plus = false } = {}) {
+    if (min == null || Number.isNaN(min)) return '';
+    const sign = min < 0 ? '-' : (plus && min > 0 ? '+' : '');
+    const a = Math.abs(Math.round(min));
+    return `${sign}${Math.floor(a / 60)}h${pad(a % 60)}`;
+  }
+
+  /** Aceita "153h30", "153:30", "-6h30", "8h", "7,5", "160". Devolve minutos ou null. */
+  function parseDur(str) {
+    if (str == null) return null;
+    const s = String(str).trim().toLowerCase().replace(/\s+/g, '');
+    if (!s) return null;
+    let m = s.match(/^([+-])?(\d+)(?:h|:)(\d{1,2})?(?:m|min)?$/);
+    if (m) {
+      const v = Number(m[2]) * 60 + Number(m[3] || 0);
+      return m[1] === '-' ? -v : v;
+    }
+    m = s.match(/^([+-])?(\d+(?:[.,]\d+)?)h?$/);
+    if (m) {
+      const v = Math.round(parseFloat(m[2].replace(',', '.')) * 60);
+      return m[1] === '-' ? -v : v;
+    }
+    return NaN;
+  }
+
+  const toMin = (t) => {
+    if (!t) return null;
+    const [h, m] = t.split(':').map(Number);
+    return h * 60 + m;
+  };
+
+  const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const parseISO = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+  const ymKey = (y, m) => `${y}-${pad(m)}`;
+  const todayISO = () => iso(new Date());
+  const isWeekday = (d) => d.getDay() !== 0 && d.getDay() !== 6;
+  const daysIn = (y, m) => new Date(y, m, 0).getDate();
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const cls = (min) => (min > 0 ? 'pos' : min < 0 ? 'neg' : '');
+
+  // ---------- State ----------
+
+  function seed() {
+    // Valores da planilha de 2026 (janeiro a novembro) e saldo trazido de 2025.
+    const worked = ['153h30', '154h00', '185h00', '170h30', '170h00', '161h30', '85h00', '177h00', '177h30', '178h00', '168h30'];
+    const months = {};
+    worked.forEach((w, i) => { months[ymKey(2026, i + 1)] = { manual: parseDur(w) }; });
+    return {
+      settings: { name: '', company: '', daily: 480, contract: 9600 },
+      opening: { 2026: parseDur('15h30') },
+      months,
+      days: {},
+    };
+  }
+
+  function load() {
+    try {
+      const raw = localStorage.getItem(KEY);
+      if (raw) {
+        const s = JSON.parse(raw);
+        return { settings: { ...seed().settings, ...s.settings }, opening: s.opening || {}, months: s.months || {}, days: s.days || {} };
+      }
+    } catch (e) { /* dados corrompidos: começa do zero */ }
+    return seed();
+  }
+
+  let state = load();
+  const save = () => localStorage.setItem(KEY, JSON.stringify(state));
+
+  const now = new Date();
+  const ui = {
+    tab: sessionStorage.getItem('bh:tab') || 'day',
+    date: todayISO(),
+    y: now.getFullYear(),
+    m: now.getMonth() + 1,
+    year: now.getFullYear(),
+    report: { scope: 'year', detail: true },
+  };
+
+  // ---------- Calculations ----------
+
+  function blankDay() { return { t: ['', '', '', ''], type: 'work', note: '' }; }
+
+  function dayCalc(entry, date) {
+    const daily = state.settings.daily;
+    const expected = isWeekday(date) ? daily : 0;
+    if (!entry) return { worked: 0, credit: 0, total: 0, expected, diff: null, has: false };
+    const t = entry.t.map(toMin);
+    let worked = 0;
+    for (let i = 0; i < 4; i += 2) {
+      if (t[i] != null && t[i + 1] != null) {
+        let d = t[i + 1] - t[i];
+        if (d < 0) d += 1440;
+        worked += d;
+      }
+    }
+    const credit = TYPES[entry.type]?.credit ? daily : 0;
+    const total = worked + credit;
+    const has = entry.t.some(Boolean) || entry.type !== 'work';
+    return { worked, credit, total, expected, diff: has ? total - expected : null, has };
+  }
+
+  function monthDays(y, m) {
+    const out = [];
+    for (let d = 1; d <= daysIn(y, m); d++) {
+      const date = new Date(y, m - 1, d);
+      const k = iso(date);
+      out.push({ key: k, date, entry: state.days[k], calc: dayCalc(state.days[k], date) });
+    }
+    return out;
+  }
+
+  /**
+   * source:
+   *  manual    – total do mês digitado (como na planilha)
+   *  days      – mês encerrado, soma das marcações
+   *  partial   – mês corrente, compara com o esperado até hoje
+   *  projected – mês futuro sem dados (considera o contrato cumprido)
+   *  empty     – mês passado sem nenhum registro
+   */
+  function monthStats(y, m) {
+    const mo = state.months[ymKey(y, m)] || {};
+    const contract = mo.contract ?? state.settings.contract;
+    const days = monthDays(y, m);
+    const logged = days.filter((d) => d.calc.has);
+    const sum = logged.reduce((a, d) => a + d.calc.total, 0);
+    const base = { y, m, contract, sum, loggedDays: logged.length, manual: mo.manual ?? null };
+
+    if (mo.manual != null) return { ...base, worked: mo.manual, diff: mo.manual - contract, source: 'manual', counts: true };
+
+    const t = new Date();
+    const cur = t.getFullYear() * 12 + t.getMonth();
+    const idx = y * 12 + (m - 1);
+    if (idx > cur) return { ...base, worked: contract, diff: 0, source: 'projected', counts: false };
+    if (idx < cur) {
+      if (!logged.length) return { ...base, worked: 0, diff: 0, source: 'empty', counts: false };
+      return { ...base, worked: sum, diff: sum - contract, source: 'days', counts: true };
+    }
+    // Mês corrente: esperado = dias úteis até ontem, mais hoje se já houver marcação.
+    const todayK = iso(t);
+    let expected = 0;
+    for (const d of days) {
+      if (d.key > todayK) break;
+      if (d.key === todayK && !d.calc.has) break;
+      expected += d.calc.expected;
+    }
+    expected = Math.min(expected, contract);
+    return { ...base, worked: sum, expected, diff: sum - expected, source: 'partial', counts: true };
+  }
+
+  function yearHasData(y) {
+    const p = `${y}-`;
+    return Object.keys(state.months).some((k) => k.startsWith(p) && state.months[k].manual != null)
+      || Object.keys(state.days).some((k) => k.startsWith(p));
+  }
+
+  function opening(y, depth = 0) {
+    if (state.opening[y] != null) return state.opening[y];
+    if (depth < 20 && yearHasData(y - 1)) return yearStats(y - 1, depth + 1).final;
+    return 0;
+  }
+
+  function yearStats(y, depth = 0) {
+    const open = opening(y, depth);
+    let acc = open;
+    let lastActual = -1;
+    const rows = [];
+    for (let m = 1; m <= 12; m++) {
+      const s = monthStats(y, m);
+      const prev = acc;
+      acc += s.diff;
+      if (s.counts) lastActual = m - 1;
+      rows.push({ ...s, prev, total: acc });
+    }
+    const actualTotal = lastActual >= 0 ? rows[lastActual].total : open;
+    return {
+      y, open, rows, final: acc, lastActual, actualTotal,
+      worked: rows.reduce((a, r) => a + (r.counts ? r.worked : 0), 0),
+      contract: rows.reduce((a, r) => a + (r.counts ? (r.source === 'partial' ? r.expected : r.contract) : 0), 0),
+    };
+  }
+
+  // ---------- Rendering helpers ----------
+
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const view = $('#view');
+
+  const chevL = '<svg width="10" height="16" viewBox="0 0 10 16" aria-hidden="true"><path d="M8.5 1.5 2 8l6.5 6.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const chevR = '<svg width="10" height="16" viewBox="0 0 10 16" aria-hidden="true"><path d="M1.5 1.5 8 8l-6.5 6.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+  function stepper(prevAction, nextAction, todayAction, labels) {
+    return `<div class="stepper">
+      <button data-action="${prevAction}" aria-label="${labels[0]}">${chevL}</button>
+      ${todayAction ? `<button data-action="${todayAction}">${labels[2]}</button>` : ''}
+      <button data-action="${nextAction}" aria-label="${labels[1]}">${chevR}</button>
+    </div>`;
+  }
+
+  function sourceBadge(s) {
+    if (s.source === 'manual') return '<span class="badge">total manual</span>';
+    if (s.source === 'partial') return '<span class="badge orange">em andamento</span>';
+    if (s.source === 'projected') return '<span class="badge">previsto</span>';
+    if (s.source === 'empty') return '<span class="badge">sem registros</span>';
+    return '';
+  }
+
+  let toastTimer;
+  function toast(msg) {
+    const el = $('#toast');
+    el.textContent = msg;
+    el.classList.add('on');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('on'), 1800);
+  }
+
+  // ---------- Day view ----------
+
+  function viewDay() {
+    const date = parseISO(ui.date);
+    const entry = state.days[ui.date] || blankDay();
+    const isToday = ui.date === todayISO();
+    const mk = ymKey(date.getFullYear(), date.getMonth() + 1);
+    const manual = state.months[mk]?.manual;
+
+    const slots = SLOTS.map((label, i) => `
+      <label class="row slot-row">
+        <span>${label}</span>
+        <input type="time" data-slot="${i}" value="${esc(entry.t[i])}" aria-label="${label}">
+      </label>`).join('');
+
+    const typeOpts = Object.entries(TYPES).map(([k, v]) => `<option value="${k}" ${entry.type === k ? 'selected' : ''}>${v.label}</option>`).join('');
+
+    return `
+      <div class="nav-row">
+        <h2>${WD_LONG[date.getDay()]}<span class="sub">${date.getDate()} de ${MONTHS[date.getMonth()].toLowerCase()} de ${date.getFullYear()}</span></h2>
+        ${stepper('day-prev', 'day-next', isToday ? null : 'day-today', ['Dia anterior', 'Próximo dia', 'Hoje'])}
+      </div>
+      <div class="week" id="week">${weekStrip()}</div>
+      <div id="day-summary">${daySummary()}</div>
+
+      ${manual != null ? `<div class="notice">${MONTHS[date.getMonth()]} está com total manual de <b>${fmt(manual)}</b>, então as marcações diárias não entram no saldo.
+        <br><button class="text-btn" data-action="clear-manual" data-ym="${mk}">Usar as marcações diárias</button></div>` : ''}
+
+      <p class="group-title">Marcações</p>
+      <div class="group">${slots}</div>
+      <div id="punch">${punchButton()}</div>
+
+      <p class="group-title">Tipo do dia</p>
+      <div class="group">
+        <label class="row chev"><span>Tipo</span><select data-field="type">${typeOpts}</select></label>
+      </div>
+      <p class="group-foot">Feriado, férias e atestado contam ${fmt(state.settings.daily)} como cumpridas.</p>
+
+      <p class="group-title">Observação</p>
+      <div class="group"><textarea class="note" data-field="note" placeholder="Ex.: reunião até mais tarde, consulta médica…">${esc(entry.note)}</textarea></div>
+
+      ${state.days[ui.date] ? '<div class="group" style="margin-top:26px"><button class="row link danger" data-action="clear-day">Apagar marcações deste dia</button></div>' : ''}
+    `;
+  }
+
+  function punchButton() {
+    if (ui.date !== todayISO()) return '';
+    const e = state.days[ui.date] || blankDay();
+    const i = e.t.findIndex((v) => !v);
+    return i >= 0 ? `<button class="btn" style="margin-top:12px" data-action="punch">Registrar ${SLOTS[i].toLowerCase()} agora</button>` : '';
+  }
+
+  function weekStrip() {
+    const sel = parseISO(ui.date);
+    const start = new Date(sel);
+    start.setDate(sel.getDate() - ((sel.getDay() + 6) % 7)); // segunda-feira
+    const tk = todayISO();
+    const daily = state.settings.daily;
+    let html = '';
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(start);
+      d.setDate(start.getDate() + i);
+      const k = iso(d);
+      const c = dayCalc(state.days[k], d);
+      const h = Math.min(1, c.total / (daily * 1.25));
+      const tone = !c.has ? '' : c.diff > 0 ? 'over' : c.diff < 0 ? 'under' : '';
+      html += `<button data-goto="${k}" class="${k === tk ? 'is-today' : ''} ${k === ui.date ? 'is-selected' : ''}" aria-label="${WD_LONG[d.getDay()]}, ${d.getDate()}${c.has ? `, ${fmt(c.total)}` : ''}" ${k === ui.date ? 'aria-current="date"' : ''}>
+        <span class="wd">${WD_SHORT[d.getDay()].charAt(0)}</span>
+        <span class="dn">${d.getDate()}</span>
+        <span class="meter"><i class="${tone}" style="height:${(h * 100).toFixed(0)}%"></i></span>
+        <span class="h">${c.has ? fmt(c.total) : ''}</span>
+      </button>`;
+    }
+    return html;
+  }
+
+  function daySummary() {
+    const date = parseISO(ui.date);
+    const c = dayCalc(state.days[ui.date], date);
+    const diff = c.has ? c.diff : -c.expected;
+    return `<div class="day-total">
+      <div><div class="k">Trabalhado</div><div class="v">${fmt(c.total)}</div></div>
+      <div><div class="k">Saldo do dia${c.expected ? ` (jornada ${fmt(c.expected)})` : ''}</div><div class="v ${c.has || c.expected ? cls(diff) : ''}">${c.has || c.expected ? fmt(diff, { plus: true }) : '0h00'}</div></div>
+    </div>`;
+  }
+
+  function refreshDayParts() {
+    const w = $('#week'); if (w) w.innerHTML = weekStrip();
+    const s = $('#day-summary'); if (s) s.innerHTML = daySummary();
+    const p = $('#punch'); if (p) p.innerHTML = punchButton();
+  }
+
+  function updateEntry(fn) {
+    const e = state.days[ui.date] ? { ...state.days[ui.date], t: [...state.days[ui.date].t] } : blankDay();
+    fn(e);
+    if (!e.t.some(Boolean) && e.type === 'work' && !e.note.trim()) delete state.days[ui.date];
+    else state.days[ui.date] = e;
+    save();
+  }
+
+  // ---------- Month view ----------
+
+  function viewMonth() {
+    const { y, m } = ui;
+    const ys = yearStats(y);
+    const s = ys.rows[m - 1];
+    const days = monthDays(y, m);
+    const tk = todayISO();
+    const mo = state.months[ymKey(y, m)] || {};
+
+    const rows = days.map((d) => {
+      const c = d.calc;
+      const e = d.entry;
+      let times = '';
+      if (e) {
+        const pairs = [];
+        if (e.t[0] || e.t[1]) pairs.push(`${e.t[0] || '--:--'}–${e.t[1] || '--:--'}`);
+        if (e.t[2] || e.t[3]) pairs.push(`${e.t[2] || '--:--'}–${e.t[3] || '--:--'}`);
+        times = pairs.join(', ');
+        if (e.type !== 'work') times = `<em>${TYPES[e.type].label}</em>${times ? ', ' + times : ''}`;
+        if (!times && e.note) times = esc(e.note);
+      }
+      const weekend = !isWeekday(d.date);
+      return `<button class="day-row ${weekend ? 'weekend' : ''} ${d.key === tk ? 'is-today' : ''}" data-goto-day="${d.key}">
+        <span class="dd"><b>${d.date.getDate()}</b><small>${WD_SHORT[d.date.getDay()]}</small></span>
+        <span class="times">${times || (weekend ? '' : '<span class="muted">sem marcações</span>')}</span>
+        <span class="tot">${c.has ? fmt(c.total) : ''}</span>
+        <span class="df ${c.has ? cls(c.diff) : ''}">${c.has ? fmt(c.diff, { plus: true }) : ''}</span>
+      </button>`;
+    }).join('');
+
+    const diffLabel = s.source === 'partial' ? 'Diferença até hoje' : 'Diferença no mês';
+    const contractShown = s.source === 'partial' ? `${fmt(s.expected)} de ${fmt(s.contract)}` : fmt(s.contract);
+
+    return `
+      <div class="nav-row">
+        <h2>${MONTHS[m - 1]}<span class="sub">${y} ${sourceBadge(s)}</span></h2>
+        ${stepper('month-prev', 'month-next', null, ['Mês anterior', 'Próximo mês'])}
+      </div>
+      <div class="stats">
+        <div><div class="k">Horas trabalhadas</div><div class="v">${fmt(s.worked)}</div></div>
+        <div><div class="k">${s.source === 'partial' ? 'Esperado até hoje' : 'Horas contratadas'}</div><div class="v">${contractShown}</div></div>
+        <div><div class="k">${diffLabel}</div><div class="v ${cls(s.diff)}">${fmt(s.diff, { plus: true })}</div></div>
+        <div><div class="k">Banco acumulado</div><div class="v ${cls(s.total)}">${fmt(s.total)}</div></div>
+      </div>
+      <p class="group-foot">Saldo vindo de ${m === 1 ? `${y - 1}` : MONTHS[m - 2].toLowerCase()}: ${fmt(s.prev)}${s.source === 'manual' && s.loggedDays ? `. As marcações somam ${fmt(s.sum)}.` : '.'}</p>
+
+      <p class="group-title">Ajustes do mês</p>
+      <div class="group">
+        <label class="row"><span>Horas contratadas</span><input type="text" data-month-field="contract" value="${mo.contract != null ? fmt(mo.contract) : ''}" placeholder="${fmt(state.settings.contract)}"></label>
+        <label class="row"><span>Total trabalhado manual</span><input type="text" data-month-field="manual" value="${mo.manual != null ? fmt(mo.manual) : ''}" placeholder="Usar marcações"></label>
+      </div>
+      <p class="group-foot">Use o total manual para meses que você controlava fora do app. Deixe em branco para somar as marcações diárias.</p>
+
+      <p class="group-title">Dias</p>
+      <div class="group">${rows}</div>
+    `;
+  }
+
+  // ---------- Year view & chart ----------
+
+  function chartSVG(ys, { interactive = false, height = 230 } = {}) {
+    const W = 720, H = height, padL = 44, padR = 16, padT = 16, padB = 28;
+    const colW = (W - padL - padR) / 12;
+    const vals = [0, ys.open, ...ys.rows.map((r) => r.total), ...ys.rows.map((r) => r.diff)];
+    let min = Math.min(...vals), max = Math.max(...vals);
+    const span = Math.max(max - min, 600);
+    const step = [60, 120, 300, 600, 1200, 1800, 3000, 6000].find((s) => span / s <= 5) || 12000;
+    min = Math.floor(min / step) * step;
+    max = Math.ceil(max / step) * step;
+    if (max === min) max = min + step;
+    const y = (v) => padT + (max - v) / (max - min) * (H - padT - padB);
+    const x = (i) => padL + (i + 0.5) * colW;
+    const x0 = padL;
+    const y0 = y(0);
+
+    let grid = '';
+    for (let v = min; v <= max; v += step) {
+      grid += `<line class="grid" x1="${padL}" x2="${W - padR}" y1="${y(v)}" y2="${y(v)}"/>`;
+      grid += `<text class="ylabel" x="${padL - 8}" y="${y(v) + 4}" text-anchor="end">${fmt(v).replace('h00', 'h')}</text>`;
+    }
+
+    const bw = colW * 0.34;
+    const bars = ys.rows.map((r, i) => (r.source === 'projected' || r.source === 'empty' || r.diff === 0) ? '' :
+      `<rect class="${r.diff > 0 ? 'bar-pos' : 'bar-neg'}" x="${x(i) - bw / 2}" y="${Math.min(y(r.diff), y0)}" width="${bw}" height="${Math.max(1, Math.abs(y(r.diff) - y0))}" rx="3"/>`).join('');
+
+    const pts = [[x0, y(ys.open)], ...ys.rows.map((r, i) => [x(i), y(r.total)])];
+    const last = ys.lastActual + 1; // índice em pts
+    const path = (arr) => arr.map((p, i) => `${i ? 'L' : 'M'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join('');
+    const actual = pts.slice(0, last + 1);
+    const proj = pts.slice(last);
+    const area = actual.length > 1 ? `${path(actual)}L${actual[actual.length - 1][0].toFixed(1)},${y0}L${x0},${y0}Z` : '';
+
+    const cur = new Date();
+    const labels = ys.rows.map((r, i) => `<text class="mlabel ${ys.y === cur.getFullYear() && i === cur.getMonth() ? 'cur' : ''}" x="${x(i)}" y="${H - 8}">${MONTHS[i].charAt(0)}</text>`).join('');
+    const dots = ys.rows.map((r, i) => i <= ys.lastActual ? `<circle class="dot ${i === ys.lastActual ? 'end' : ''}" cx="${x(i)}" cy="${y(r.total)}" r="${i === ys.lastActual ? 6 : 3.5}"/>` : '').join('');
+
+    const hits = interactive ? ys.rows.map((r, i) => `<rect class="hit" data-m="${i}" x="${padL + i * colW}" y="0" width="${colW}" height="${H}"><title>${MONTHS[i]}: ${fmt(r.total)}</title></rect>`).join('') : '';
+    const cursor = interactive ? `<line class="cursor" id="cursor" x1="0" x2="0" y1="${padT}" y2="${H - padB}"/><circle class="dot end hl" id="hl" r="6" cx="0" cy="0"/>` : '';
+
+    return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Saldo acumulado do banco de horas em ${ys.y}, mês a mês">
+      <defs>
+        <linearGradient id="gPos" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="var(--green)" stop-opacity=".35"/><stop offset="1" stop-color="var(--green)" stop-opacity=".02"/></linearGradient>
+        <linearGradient id="gNeg" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="var(--red)" stop-opacity=".02"/><stop offset="1" stop-color="var(--red)" stop-opacity=".35"/></linearGradient>
+        <clipPath id="cAbove"><rect x="0" y="0" width="${W}" height="${y0}"/></clipPath>
+        <clipPath id="cBelow"><rect x="0" y="${y0}" width="${W}" height="${H}"/></clipPath>
+      </defs>
+      ${grid}
+      <line class="zero" x1="${padL}" x2="${W - padR}" y1="${y0}" y2="${y0}"/>
+      ${bars}
+      ${area ? `<path class="area-pos" d="${area}" clip-path="url(#cAbove)"/><path class="area-neg" d="${area}" clip-path="url(#cBelow)"/>` : ''}
+      ${proj.length > 1 ? `<path class="line proj" d="${path(proj)}"/>` : ''}
+      ${actual.length > 1 ? `<path class="line" d="${path(actual)}"/>` : ''}
+      <circle class="dot" cx="${x0}" cy="${y(ys.open)}" r="3.5"/>
+      ${dots}
+      ${labels}
+      ${cursor}
+      ${hits}
+    </svg>`;
+  }
+
+  function heroDefault(ys) {
+    const t = new Date();
+    const last = ys.lastActual >= 0 ? ys.rows[ys.lastActual] : null;
+    let sub;
+    if (!last) sub = `Saldo inicial vindo de ${ys.y - 1}`;
+    else if (last.source === 'partial') sub = `Saldo em ${t.getDate()} de ${MONTHS[t.getMonth()].toLowerCase()}`;
+    else sub = `Saldo ao fim de ${MONTHS[ys.lastActual].toLowerCase()}`;
+    return { label: `Banco de horas ${ys.y}`, value: fmt(ys.actualTotal), sub, subCls: '' };
+  }
+
+  function setHero(h) {
+    $('#hero-label').textContent = h.label;
+    $('#hero-value').textContent = h.value;
+    const sub = $('#hero-sub');
+    sub.textContent = h.sub;
+    sub.className = `hero-sub ${h.subCls || ''}`;
+  }
+
+  function viewYear() {
+    const ys = yearStats(ui.year);
+    const h = heroDefault(ys);
+    const cur = new Date();
+    const rows = ys.rows.map((r, i) => {
+      const dim = r.source === 'projected' || r.source === 'empty';
+      const isCur = ys.y === cur.getFullYear() && i === cur.getMonth();
+      return `<tr class="${dim ? 'projected' : ''} ${isCur ? 'current' : ''}" data-goto-month="${i + 1}" tabindex="0">
+        <td>${MONTHS[i]}</td>
+        <td>${fmt(r.worked)}</td>
+        <td class="hide-sm">${fmt(r.contract)}</td>
+        <td class="${dim ? '' : cls(r.diff)}">${fmt(r.diff)}</td>
+        <td class="hide-sm ${dim ? '' : (r.prev < 0 ? 'neg' : '')}">${fmt(r.prev)}</td>
+        <td class="strong ${dim ? '' : (r.total < 0 ? 'neg' : '')}">${fmt(r.total)}</td>
+      </tr>`;
+    }).join('');
+
+    return `
+      <div class="nav-row">
+        <h2>${ui.year}</h2>
+        ${stepper('year-prev', 'year-next', null, ['Ano anterior', 'Próximo ano'])}
+      </div>
+      <section class="hero" aria-live="polite">
+        <p class="hero-label" id="hero-label">${esc(h.label)}</p>
+        <p class="hero-value ${ys.actualTotal < 0 ? 'neg' : ''}" id="hero-value">${h.value}</p>
+        <p class="hero-sub" id="hero-sub">${esc(h.sub)}</p>
+      </section>
+      <div id="chart-wrap">${chartSVG(ys, { interactive: true })}</div>
+
+      <p class="group-title">Mês a mês</p>
+      <div class="table-wrap">
+        <table class="months">
+          <thead><tr><th>Mês</th><th>Trabalhadas</th><th class="hide-sm">Contratadas</th><th>Diferença</th><th class="hide-sm">Acum. anterior</th><th>Total</th></tr></thead>
+          <tbody>${rows}</tbody>
+          <tfoot><tr><td colspan="3" class="sm-colspan">Banco de horas ${ys.y}</td><td class="hide-sm"></td><td class="hide-sm"></td><td class="${cls(ys.final)}">${fmt(ys.final)}</td></tr></tfoot>
+        </table>
+      </div>
+      <p class="group-foot">Meses em cinza ainda não aconteceram e entram como contrato cumprido.</p>
+
+      <p class="group-title">Saldo inicial</p>
+      <div class="group">
+        <label class="row"><span>Vindo de ${ui.year - 1}</span><input type="text" data-opening value="${state.opening[ui.year] != null ? fmt(state.opening[ui.year]) : ''}" placeholder="${fmt(opening(ui.year))} (automático)"></label>
+      </div>
+      <p class="group-foot">Deixe em branco para usar o saldo final de ${ui.year - 1} calculado pelo app.</p>
+    `;
+  }
+
+  function bindChart() {
+    const svg = $('#chart-wrap .chart');
+    if (!svg) return;
+    const ys = yearStats(ui.year);
+    const cursor = $('#cursor', svg), hl = $('#hl', svg);
+    const reset = () => { setHero(heroDefault(ys)); cursor.classList.remove('on'); hl.classList.remove('on'); $('#hero-value').classList.toggle('neg', ys.actualTotal < 0); };
+    const show = (i) => {
+      const r = ys.rows[i];
+      const rect = svg.querySelector(`.hit[data-m="${i}"]`);
+      const cx = +rect.getAttribute('x') + +rect.getAttribute('width') / 2;
+      const dot = svg.querySelectorAll('.dot')[i + 1];
+      const dim = r.source === 'projected' || r.source === 'empty';
+      setHero({
+        label: dim ? `${MONTHS[i]} (previsto)` : `Até ${MONTHS[i].toLowerCase()}`,
+        value: fmt(r.total),
+        sub: dim ? 'Sem lançamentos ainda' : `${fmt(r.diff, { plus: true })} no mês, ${fmt(r.worked)} trabalhadas`,
+        subCls: dim ? '' : cls(r.diff),
+      });
+      $('#hero-value').classList.toggle('neg', r.total < 0);
+      cursor.setAttribute('x1', cx); cursor.setAttribute('x2', cx); cursor.classList.add('on');
+      if (dot && !dim) { hl.setAttribute('cx', dot.getAttribute('cx')); hl.setAttribute('cy', dot.getAttribute('cy')); hl.classList.add('on'); }
+      else hl.classList.remove('on');
+    };
+    svg.addEventListener('pointerover', (e) => { const m = e.target.dataset?.m; if (m != null) show(+m); });
+    svg.addEventListener('pointerleave', reset);
+    svg.addEventListener('click', (e) => { const m = e.target.dataset?.m; if (m != null) show(+m); });
+  }
+
+  // ---------- Report ----------
+
+  function reportDaysTable(y, m) {
+    const days = monthDays(y, m);
+    const manual = state.months[ymKey(y, m)]?.manual != null;
+    const rows = days.map((d) => {
+      const e = d.entry, c = d.calc;
+      const weekend = !isWeekday(d.date);
+      if (!c.has && (weekend || manual)) return '';
+      return `<tr class="${weekend ? 'weekend' : ''}">
+        <td>${pad(d.date.getDate())}/${pad(m)} ${WD_SHORT[d.date.getDay()]}</td>
+        <td>${e?.t[0] || ''}</td><td>${e?.t[1] || ''}</td><td>${e?.t[2] || ''}</td><td>${e?.t[3] || ''}</td>
+        <td class="left">${e && e.type !== 'work' ? TYPES[e.type].label : ''}</td>
+        <td>${c.has ? fmt(c.total) : ''}</td>
+        <td class="${c.has ? cls(c.diff) : 'muted'}">${c.has ? fmt(c.diff, { plus: true }) : (isWeekday(d.date) && d.key < todayISO() ? 'sem registro' : '')}</td>
+        <td class="note left">${esc(e?.note || '')}</td>
+      </tr>`;
+    }).join('');
+    const logged = days.filter((d) => d.calc.has);
+    return `<div class="scroll"><table>
+      <thead><tr><th>Dia</th><th>Entrada</th><th>Almoço</th><th>Volta</th><th>Saída</th><th class="left">Tipo</th><th>Total</th><th>Saldo</th><th class="left">Observação</th></tr></thead>
+      <tbody>${rows}</tbody>
+      <tfoot><tr><td colspan="6">${logged.length} ${logged.length === 1 ? 'dia registrado' : 'dias registrados'}</td><td>${fmt(logged.reduce((a, d) => a + d.calc.total, 0))}</td><td>${fmt(logged.reduce((a, d) => a + d.calc.diff, 0), { plus: true })}</td><td></td></tr></tfoot>
+    </table></div>`;
+  }
+
+  function reportHTML() {
+    const { scope, detail } = ui.report;
+    const ys = yearStats(ui.year);
+    const st = state.settings;
+    const issued = new Date().toLocaleDateString('pt-BR', { day: '2-digit', month: 'long', year: 'numeric' });
+    const who = `<div class="who">
+      <div><span>Colaborador</span><b>${esc(st.name) || '—'}</b></div>
+      ${st.company ? `<div><span>Empresa</span><b>${esc(st.company)}</b></div>` : ''}
+      <div><span>Jornada</span><b>${fmt(st.daily)} por dia, ${fmt(st.contract)} por mês</b></div>
+    </div>`;
+
+    if (scope === 'month') {
+      const s = ys.rows[ui.m - 1];
+      return `<article class="paper" id="paper">
+        <h1>Relatório de banco de horas</h1>
+        <p class="meta">${MONTHS[ui.m - 1]} de ${ui.year}. Emitido em ${issued}.</p>
+        ${who}
+        <div class="summary">
+          <div><div class="k">Saldo anterior</div><div class="v">${fmt(s.prev)}</div></div>
+          <div><div class="k">Trabalhadas</div><div class="v">${fmt(s.worked)}</div></div>
+          <div><div class="k">${s.source === 'partial' ? 'Esperado até hoje' : 'Contratadas'}</div><div class="v">${fmt(s.source === 'partial' ? s.expected : s.contract)}</div></div>
+          <div><div class="k">Saldo final</div><div class="v big ${cls(s.total)}">${fmt(s.total)}</div></div>
+        </div>
+        <p class="footnote">Diferença no mês: <b class="${cls(s.diff)}">${fmt(s.diff, { plus: true })}</b>.${s.source === 'manual' ? ' O total do mês foi lançado manualmente; as marcações abaixo são informativas.' : ''}${s.source === 'partial' ? ' Mês em andamento: o esperado considera os dias úteis até hoje.' : ''}</p>
+        <h2>Marcações diárias</h2>
+        ${reportDaysTable(ui.year, ui.m)}
+        <div class="signs"><div>Assinatura do colaborador</div><div>Assinatura do gestor</div></div>
+      </article>`;
+    }
+
+    const rows = ys.rows.map((r, i) => {
+      const dim = r.source === 'projected' || r.source === 'empty';
+      return `<tr class="${dim ? 'projected' : ''}"><td>${MONTHS[i]}</td><td>${fmt(r.worked)}</td><td>${fmt(r.contract)}</td><td class="${dim ? '' : cls(r.diff)}">${fmt(r.diff)}</td><td>${fmt(r.prev)}</td><td><b>${fmt(r.total)}</b></td></tr>`;
+    }).join('');
+
+    const detailBlocks = detail ? ys.rows.map((r, i) => (r.loggedDays ? `<div class="month-block"><h2>${MONTHS[i]}</h2>${reportDaysTable(ui.year, i + 1)}</div>` : '')).join('') : '';
+
+    return `<article class="paper" id="paper">
+      <h1>Relatório de banco de horas</h1>
+      <p class="meta">Ano de ${ui.year}. Emitido em ${issued}.</p>
+      ${who}
+      <div class="summary">
+        <div><div class="k">Saldo de ${ui.year - 1}</div><div class="v">${fmt(ys.open)}</div></div>
+        <div><div class="k">Trabalhadas no ano</div><div class="v">${fmt(ys.worked)}</div></div>
+        <div><div class="k">Contratadas no período</div><div class="v">${fmt(ys.contract)}</div></div>
+        <div><div class="k">Banco de horas ${ui.year}</div><div class="v big ${cls(ys.final)}">${fmt(ys.final)}</div></div>
+      </div>
+      <h2>Evolução do saldo</h2>
+      ${chartSVG(ys, { height: 200 })}
+      <h2>Resumo mensal</h2>
+      <div class="scroll"><table>
+        <thead><tr><th>Mês</th><th>Trabalhadas</th><th>Contratadas</th><th>Diferença</th><th>Acum. anterior</th><th>Total acumulado</th></tr></thead>
+        <tbody>${rows}</tbody>
+        <tfoot><tr><td colspan="5">Banco de horas ${ui.year}</td><td class="${cls(ys.final)}">${fmt(ys.final)}</td></tr></tfoot>
+      </table></div>
+      <p class="footnote">Meses em cinza ainda não aconteceram e foram considerados com o contrato cumprido.</p>
+      ${detailBlocks}
+      <div class="signs"><div>Assinatura do colaborador</div><div>Assinatura do gestor</div></div>
+    </article>`;
+  }
+
+  function viewReport() {
+    const { scope, detail } = ui.report;
+    const monthOpts = MONTHS.map((n, i) => `<option value="${i + 1}" ${ui.m === i + 1 ? 'selected' : ''}>${n}</option>`).join('');
+    return `
+      <div class="no-print">
+        <div class="nav-row">
+          <h2>Relatório<span class="sub">${scope === 'year' ? `Ano de ${ui.year}` : `${MONTHS[ui.m - 1]} de ${ui.year}`}</span></h2>
+          ${stepper('year-prev', 'year-next', null, ['Ano anterior', 'Próximo ano'])}
+        </div>
+        <p class="group-title">Período</p>
+        <div class="group">
+          <label class="row chev"><span>Abrangência</span><select data-report="scope"><option value="year" ${scope === 'year' ? 'selected' : ''}>Ano inteiro</option><option value="month" ${scope === 'month' ? 'selected' : ''}>Um mês</option></select></label>
+          ${scope === 'month' ? `<label class="row chev"><span>Mês</span><select data-report="month">${monthOpts}</select></label>` : `<label class="row"><span>Incluir marcações diárias</span><input type="checkbox" data-report="detail" ${detail ? 'checked' : ''} style="width:22px;height:22px;flex:none;accent-color:var(--green)"></label>`}
+        </div>
+        ${!state.settings.name ? '<p class="group-foot">Adicione seu nome em Ajustes para ele aparecer no relatório.</p>' : ''}
+        <div class="btn-row">
+          <button class="btn" data-action="print">Imprimir ou salvar PDF</button>
+          <button class="btn secondary" data-action="export-csv">Exportar planilha (.csv)</button>
+        </div>
+      </div>
+      ${reportHTML()}
+    `;
+  }
+
+  // ---------- Exports ----------
+
+  function download(name, content, type) {
+    const blob = new Blob([content], { type });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+  }
+
+  function exportCSV() {
+    const ys = yearStats(ui.year);
+    const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const lines = [];
+    if (ui.report.scope === 'month') {
+      lines.push(['Dia', 'Dia da semana', 'Entrada', 'Saída almoço', 'Volta almoço', 'Saída', 'Tipo', 'Total', 'Saldo do dia', 'Observação'].map(q).join(';'));
+      monthDays(ui.year, ui.m).forEach((d) => {
+        const e = d.entry, c = d.calc;
+        lines.push([`${pad(d.date.getDate())}/${pad(ui.m)}/${ui.year}`, WD_SHORT[d.date.getDay()], e?.t[0], e?.t[1], e?.t[2], e?.t[3], e ? TYPES[e.type].label : '', c.has ? fmt(c.total) : '', c.has ? fmt(c.diff) : '', e?.note].map(q).join(';'));
+      });
+    } else {
+      lines.push(['Mês', 'Horas trabalhadas', 'Horas contratadas', 'Diferença', 'Acumulado do mês anterior', 'Total acumulado', 'Origem'].map(q).join(';'));
+      const src = { manual: 'Total manual', days: 'Marcações', partial: 'Em andamento', projected: 'Previsto', empty: 'Sem registros' };
+      ys.rows.forEach((r, i) => lines.push([MONTHS[i], fmt(r.worked), fmt(r.contract), fmt(r.diff), fmt(r.prev), fmt(r.total), src[r.source]].map(q).join(';')));
+      lines.push('');
+      lines.push([`Banco de horas ${ui.year}`, '', '', '', '', fmt(ys.final), ''].map(q).join(';'));
+    }
+    const name = ui.report.scope === 'month' ? `banco-de-horas-${ymKey(ui.year, ui.m)}.csv` : `banco-de-horas-${ui.year}.csv`;
+    download(name, '﻿' + lines.join('\r\n'), 'text/csv;charset=utf-8');
+    toast('Planilha exportada');
+  }
+
+  // ---------- Render & events ----------
+
+  function render() {
+    document.querySelectorAll('.segmented [data-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === ui.tab)));
+    const views = { day: viewDay, month: viewMonth, year: viewYear, report: viewReport };
+    view.innerHTML = (views[ui.tab] || viewDay)();
+    if (ui.tab === 'year') bindChart();
+  }
+
+  function setTab(tab) {
+    ui.tab = tab;
+    sessionStorage.setItem('bh:tab', tab);
+    render();
+    window.scrollTo({ top: 0 });
+  }
+
+  function shiftDay(n) {
+    const d = parseISO(ui.date);
+    d.setDate(d.getDate() + n);
+    ui.date = iso(d);
+    render();
+  }
+
+  function shiftMonth(n) {
+    let m = ui.m + n, y = ui.y;
+    while (m < 1) { m += 12; y--; }
+    while (m > 12) { m -= 12; y++; }
+    ui.m = m; ui.y = y; ui.year = y;
+    render();
+  }
+
+  document.querySelector('.segmented').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-tab]');
+    if (b) setTab(b.dataset.tab);
+  });
+
+  view.addEventListener('click', (e) => {
+    const t = e.target.closest('[data-action],[data-goto],[data-goto-day],[data-goto-month]');
+    if (!t) return;
+    if (t.dataset.goto) { ui.date = t.dataset.goto; render(); return; }
+    if (t.dataset.gotoDay) { ui.date = t.dataset.gotoDay; setTab('day'); return; }
+    if (t.dataset.gotoMonth) { ui.m = +t.dataset.gotoMonth; ui.y = ui.year; setTab('month'); return; }
+
+    switch (t.dataset.action) {
+      case 'day-prev': shiftDay(-1); break;
+      case 'day-next': shiftDay(1); break;
+      case 'day-today': ui.date = todayISO(); render(); break;
+      case 'month-prev': shiftMonth(-1); break;
+      case 'month-next': shiftMonth(1); break;
+      case 'year-prev': ui.year--; ui.y = ui.year; render(); break;
+      case 'year-next': ui.year++; ui.y = ui.year; render(); break;
+      case 'punch': {
+        const d = new Date();
+        updateEntry((en) => { const i = en.t.findIndex((v) => !v); if (i >= 0) en.t[i] = `${pad(d.getHours())}:${pad(d.getMinutes())}`; });
+        render();
+        toast('Horário registrado');
+        break;
+      }
+      case 'clear-day':
+        if (confirm('Apagar as marcações deste dia?')) { delete state.days[ui.date]; save(); render(); toast('Dia apagado'); }
+        break;
+      case 'clear-manual': {
+        const mo = state.months[t.dataset.ym];
+        if (mo) { mo.manual = null; save(); render(); toast('Usando as marcações diárias'); }
+        break;
+      }
+      case 'print': window.print(); break;
+      case 'export-csv': exportCSV(); break;
+      default: break;
+    }
+  });
+
+  view.addEventListener('change', (e) => {
+    const el = e.target;
+    if (el.dataset.slot != null) {
+      updateEntry((en) => { en.t[+el.dataset.slot] = el.value; });
+      refreshDayParts();
+      return;
+    }
+    if (el.dataset.field === 'type') {
+      updateEntry((en) => { en.type = el.value; });
+      refreshDayParts();
+      return;
+    }
+    if (el.dataset.monthField) {
+      const k = ymKey(ui.y, ui.m);
+      const v = parseDur(el.value);
+      if (Number.isNaN(v)) { toast('Use o formato 160h00'); el.value = ''; return; }
+      state.months[k] = { ...(state.months[k] || {}), [el.dataset.monthField]: v };
+      if (state.months[k].manual == null && state.months[k].contract == null) delete state.months[k];
+      save(); render();
+      return;
+    }
+    if (el.hasAttribute('data-opening')) {
+      const v = parseDur(el.value);
+      if (Number.isNaN(v)) { toast('Use o formato 15h30'); el.value = ''; return; }
+      if (v == null) delete state.opening[ui.year]; else state.opening[ui.year] = v;
+      save(); render();
+      return;
+    }
+    if (el.dataset.report) {
+      if (el.dataset.report === 'scope') ui.report.scope = el.value;
+      if (el.dataset.report === 'month') ui.m = +el.value;
+      if (el.dataset.report === 'detail') ui.report.detail = el.checked;
+      render();
+    }
+  });
+
+  let noteTimer;
+  view.addEventListener('input', (e) => {
+    if (e.target.dataset.field !== 'note') return;
+    const v = e.target.value;
+    clearTimeout(noteTimer);
+    noteTimer = setTimeout(() => updateEntry((en) => { en.note = v; }), 300);
+  });
+
+  view.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target.matches('tr[data-goto-month]')) e.target.click();
+  });
+
+  // Atalhos de teclado: ← → navegam no período atual.
+  document.addEventListener('keydown', (e) => {
+    if (e.target.matches('input, textarea, select') || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    const n = e.key === 'ArrowLeft' ? -1 : 1;
+    if (ui.tab === 'day') shiftDay(n);
+    else if (ui.tab === 'month') shiftMonth(n);
+    else { ui.year += n; ui.y = ui.year; render(); }
+  });
+
+  // ---------- Settings dialog ----------
+
+  const dlg = $('#settings');
+  document.querySelector('[data-action="open-settings"]').addEventListener('click', () => {
+    dlg.querySelectorAll('[data-setting]').forEach((inp) => {
+      const k = inp.dataset.setting;
+      inp.value = (k === 'daily' || k === 'contract') ? fmt(state.settings[k]) : state.settings[k] || '';
+    });
+    dlg.showModal();
+  });
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+  dlg.addEventListener('close', render);
+
+  dlg.addEventListener('change', (e) => {
+    const el = e.target;
+    if (el.dataset.setting) {
+      const k = el.dataset.setting;
+      if (k === 'daily' || k === 'contract') {
+        const v = parseDur(el.value);
+        if (v == null || Number.isNaN(v) || v <= 0) { toast('Use o formato 8h00'); el.value = fmt(state.settings[k]); return; }
+        state.settings[k] = v;
+        el.value = fmt(v);
+      } else {
+        state.settings[k] = el.value.trim();
+      }
+      save();
+      return;
+    }
+    if (el.dataset.action === 'import-json' && el.files[0]) {
+      el.files[0].text().then((txt) => {
+        const s = JSON.parse(txt);
+        if (!s || typeof s !== 'object' || !s.days || !s.months) throw new Error('formato');
+        state = { settings: { ...seed().settings, ...s.settings }, opening: s.opening || {}, months: s.months, days: s.days };
+        save(); dlg.close(); toast('Backup restaurado');
+      }).catch(() => toast('Este arquivo não é um backup do app'));
+      el.value = '';
+    }
+  });
+
+  dlg.addEventListener('click', (e) => {
+    const a = e.target.closest('[data-action]');
+    if (!a) return;
+    if (a.dataset.action === 'export-json') {
+      download(`banco-de-horas-backup-${todayISO()}.json`, JSON.stringify(state, null, 2), 'application/json');
+      toast('Backup salvo');
+    }
+    if (a.dataset.action === 'reset' && confirm('Apagar todos os lançamentos? Essa ação não pode ser desfeita.')) {
+      state = { settings: { ...state.settings }, opening: {}, months: {}, days: {} };
+      save(); dlg.close(); toast('Dados apagados');
+    }
+  });
+
+  render();
+})();
