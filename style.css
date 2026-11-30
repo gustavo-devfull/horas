@@ -1,5 +1,35 @@
 /* Banco de horas — iOS-style grouped interface */
 
+/* Blinker (SIL Open Font License), servida localmente para funcionar offline */
+@font-face {
+  font-family: "Blinker";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("fonts/blinker-400.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Blinker";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("fonts/blinker-600.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Blinker";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("fonts/blinker-700.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Blinker";
+  font-style: normal;
+  font-weight: 800;
+  font-display: swap;
+  src: url("fonts/blinker-800.woff2") format("woff2");
+}
+
 :root {
   --bg: #F2F2F7;
   --card: #FFFFFF;
@@ -16,9 +46,9 @@
   --bar-bg: rgba(242, 242, 247, 0.78);
   --seg-active: #FFFFFF;
   --radius-group: 12px;
-  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro", "Helvetica Neue", "Segoe UI", Roboto, system-ui, sans-serif;
-  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro", "Helvetica Neue", "Segoe UI", Roboto, system-ui, sans-serif;
-  --font-rounded: ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, "Helvetica Neue", system-ui, sans-serif;
+  --font: "Blinker", -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Segoe UI", Roboto, system-ui, sans-serif;
+  --font-display: "Blinker", -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Segoe UI", Roboto, system-ui, sans-serif;
+  --font-rounded: "Blinker", -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Segoe UI", Roboto, system-ui, sans-serif;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -51,7 +81,7 @@ body {
   font-family: var(--font);
   font-size: 17px;
   line-height: 1.29;
-  letter-spacing: -0.022em;
+  letter-spacing: 0.005em;
   -webkit-font-smoothing: antialiased;
   font-variant-numeric: tabular-nums;
 }
@@ -117,7 +147,7 @@ button { cursor: pointer; }
   border: 0;
   background: transparent;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 600;
   padding: 6px 4px;
   border-radius: 7px;
   transition: background-color .2s ease, box-shadow .2s ease;
@@ -309,7 +339,7 @@ textarea.note::placeholder { color: var(--label-3); }
   display: grid; place-items: center;
   border-radius: 16px;
   font-size: 17px;
-  font-weight: 500;
+  font-weight: 600;
 }
 .week .is-today .dn { color: var(--red); font-weight: 600; }
 .week .is-selected .dn { background: var(--label); color: var(--bg); font-weight: 600; }
@@ -412,7 +442,7 @@ textarea.note::placeholder { color: var(--label-3); }
 .day-row:active { background: var(--fill); }
 .day-row .dd { display: grid; line-height: 1.1; }
 .day-row .dd b { font-size: 20px; font-weight: 600; }
-.day-row .dd small { font-size: 12px; color: var(--label-2); font-weight: 500; }
+.day-row .dd small { font-size: 12px; color: var(--label-2); font-weight: 600; }
 .day-row .times { font-size: 14px; color: var(--label-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .day-row .times em { font-style: normal; color: var(--label); }
 .day-row .tot { font-weight: 600; text-align: right; min-width: 52px; }
@@ -431,7 +461,7 @@ textarea.note::placeholder { color: var(--label-3); }
   background: var(--card);
   color: var(--blue);
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 600;
   padding: 7px 14px;
   border-radius: 18px;
 }
@@ -489,7 +519,7 @@ textarea.note::placeholder { color: var(--label-3); }
   font-size: clamp(60px, 15vw, 96px);
   line-height: 1;
   font-weight: 700;
-  letter-spacing: -0.035em;
+  letter-spacing: -0.02em;
   padding: 4px 0 2px;
 }
 .hero-sub { margin: 0; font-size: 15px; color: var(--label-2); min-height: 20px; }
@@ -505,7 +535,7 @@ textarea.note::placeholder { color: var(--label-3); }
 .chart .area-neg { fill: url(#gNeg); }
 .chart .dot { fill: var(--card); stroke: var(--label); stroke-width: 2; }
 .chart .dot.end { fill: var(--label); stroke: var(--card); stroke-width: 3; }
-.chart .mlabel { fill: var(--label-2); font-size: 12px; font-weight: 500; text-anchor: middle; font-family: var(--font); }
+.chart .mlabel { fill: var(--label-2); font-size: 12px; font-weight: 600; text-anchor: middle; font-family: var(--font); }
 .chart .mlabel.cur { fill: var(--label); font-weight: 700; }
 .chart .ylabel { fill: var(--label-3); font-size: 11px; font-family: var(--font); }
 .chart .hit { fill: transparent; cursor: pointer; }
@@ -658,7 +688,7 @@ table.months td.strong { font-weight: 600; }
   padding: 10px 18px;
   border-radius: 20px;
   font-size: 15px;
-  font-weight: 500;
+  font-weight: 600;
   opacity: 0;
   pointer-events: none;
   transition: opacity .25s ease, transform .25s ease;

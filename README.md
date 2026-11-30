@@ -33,3 +33,7 @@ Os dados de janeiro a novembro de 2026 e o saldo de 15h30 vindo de 2025 já vêm
 ## Backup
 
 Em Ajustes (ícone de engrenagem) você pode fazer backup em `.json`, restaurá-lo em outro aparelho ou apagar todos os dados.
+
+## Fonte
+
+O app usa a fonte [Blinker](https://fonts.google.com/specimen/Blinker), de Juergen Huber, distribuída sob a SIL Open Font License 1.1. Os arquivos ficam na pasta `fonts/`, então ela funciona mesmo sem internet.
