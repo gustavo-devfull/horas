@@ -6,14 +6,14 @@ Abra `index.html` no navegador. Não precisa de instalação nem de servidor.
 
 ## Dados na nuvem (Supabase)
 
-Ao abrir, o app pede login com e-mail e senha. Com uma conta, os dados ficam no Supabase e aparecem em qualquer aparelho. "Continuar sem conta" mantém tudo só no navegador.
+Ao abrir, o app pede login com e-mail e senha. Com uma conta, os dados ficam no Supabase e aparecem em qualquer aparelho. A tela de login mostra só "Entrar": criar conta, recuperar senha e usar sem conta ficam ocultos (as contas são criadas pelo painel do Supabase).
 
 - No primeiro login de uma conta vazia, os dados que estão no aparelho (inclusive os da planilha) são enviados para a nuvem. Se a conta já tiver dados, a versão da nuvem é a que vale.
 - Cada alteração é salva no navegador e enviada ao Supabase logo em seguida. O indicador no topo mostra "Salvo na nuvem", "Salvando…" ou "Sem conexão". Alterações feitas offline são enviadas quando a conexão volta.
 - Ao voltar para o app, ele busca o que mudou em outros aparelhos.
 - A conexão fica em `config.js` (URL do projeto e chave publicável). A chave publicável pode ficar no navegador: cada tabela tem RLS e cada usuário só lê e grava as próprias linhas.
 
-Tabelas (schema `public`): `bh_settings` (nome, empresa, contrato, horário padrão), `bh_days` (marcações de cada dia), `bh_months` (total manual e horas contratadas do mês) e `bh_openings` (saldo inicial de cada ano).
+Tabelas (schema `public`): `bh_settings` (nome, empresa, contrato, horário padrão), `bh_days` (marcações e períodos de horas extras de cada dia, coluna `extra` criada por `supabase/migrations/03_extra_hours.sql`), `bh_months` (total manual e horas contratadas do mês) e `bh_openings` (saldo inicial de cada ano).
 
 O cadastro exige confirmar o e-mail. O link de confirmação leva para a "Site URL" configurada no Supabase (Authentication → URL Configuration). Coloque ali o endereço onde o app estiver publicado.
 
@@ -22,6 +22,7 @@ A biblioteca `supabase-js` (v2.119.2) fica em `vendor/`.
 ## Telas
 
 - **Dia**: quatro marcações (entrada, saída para almoço, volta e saída), o botão "Registrar agora", o tipo do dia (trabalho, feriado, férias, atestado, folga compensatória) e uma observação. Mostra quanto você trabalhou e o saldo do dia em relação à jornada.
+- **Dia** também tem **Horas extras**: adicione quantos períodos quiser, cada um com início e fim. Elas somam ao trabalhado do dia e aparecem na lista do mês, no relatório e no `.csv`.
 - **Dia** também tem o botão "Preencher com o horário padrão", que copia o horário configurado para aquele dia da semana.
 - **Mês**: horas trabalhadas, contratadas, diferença e banco acumulado, com a lista de todos os dias. Dá para ajustar as horas contratadas do mês ou lançar um total manual, para meses controlados fora do app.
   - **Selecionar**: marque vários dias (ou use "Dias de trabalho", "Todos", "Sem marcações") e aplique o horário padrão de cada dia ou horários personalizados de uma vez. Também dá para apagar as marcações dos dias selecionados.

@@ -110,7 +110,25 @@
 
   // ---------- Calculations ----------
 
-  function blankDay() { return { t: ['', '', '', ''], type: 'work', note: '' }; }
+  function blankDay() { return { t: ['', '', '', ''], x: [], type: 'work', note: '' }; }
+
+  /** Copia um dia para edição (inclui a lista de períodos de horas extras). */
+  const cloneDay = (e) => (e ? { ...e, t: [...e.t], x: (e.x || []).map((p) => [...p]) } : blankDay());
+  const isEmptyDay = (e) => !e.t.some(Boolean) && !(e.x || []).some((p) => p[0] || p[1]) && e.type === 'work' && !e.note.trim();
+
+  /** Minutos de horas extras: soma de cada período início–fim completo. */
+  function extraMinutes(x) {
+    let total = 0;
+    for (const [a, b] of x || []) {
+      const s = toMin(a), f = toMin(b);
+      if (s == null || f == null) continue;
+      let d = f - s;
+      if (d < 0) d += 1440;
+      total += d;
+    }
+    return total;
+  }
+  const extraText = (x) => (x || []).filter((p) => p[0] || p[1]).map((p) => `${p[0] || '--:--'}–${p[1] || '--:--'}`).join(', ');
 
   /** Minutos somando os pares entrada/saída de uma lista de 4 horários. */
   function pairsMinutes(arr) {
@@ -139,12 +157,13 @@
 
   function dayCalc(entry, date) {
     const expected = expectedFor(date);
-    if (!entry) return { worked: 0, credit: 0, total: 0, expected, diff: null, has: false };
-    const worked = pairsMinutes(entry.t);
+    if (!entry) return { worked: 0, extra: 0, credit: 0, total: 0, expected, diff: null, has: false };
+    const extra = extraMinutes(entry.x);
+    const worked = pairsMinutes(entry.t) + extra;
     const credit = TYPES[entry.type]?.credit ? expected : 0;
     const total = worked + credit;
-    const has = entry.t.some(Boolean) || entry.type !== 'work';
-    return { worked, credit, total, expected, diff: has ? total - expected : null, has };
+    const has = entry.t.some(Boolean) || (entry.x || []).some((p) => p[0] || p[1]) || entry.type !== 'work';
+    return { worked, extra, credit, total, expected, diff: has ? total - expected : null, has };
   }
 
   function monthDays(y, m) {
@@ -292,6 +311,10 @@
       <div class="group">${slots}</div>
       <div id="punch">${punchButton()}</div>
 
+      <p class="group-title">Horas extras</p>
+      <div class="group" id="extras">${extrasEditor(entry)}</div>
+      <p class="group-foot" id="extras-foot">${extrasFoot(entry)}</p>
+
       <p class="group-title">Tipo do dia</p>
       <div class="group">
         <label class="row chev"><span>Tipo</span><select data-field="type">${typeOpts}</select></label>
@@ -303,6 +326,28 @@
 
       ${state.days[ui.date] ? '<div class="group" style="margin-top:26px"><button class="row link danger" data-action="clear-day">Apagar marcações deste dia</button></div>' : ''}
     `;
+  }
+
+  function extrasEditor(entry) {
+    const x = entry.x || [];
+    const rows = x.map((p, i) => `
+      <div class="row extra-row">
+        <span>${x.length > 1 ? `Período ${i + 1}` : 'Período'}</span>
+        <span class="extra-times">
+          <input type="time" data-extra="${i}" data-extra-part="0" value="${esc(p[0])}" aria-label="Início das horas extras, período ${i + 1}">
+          <span class="extra-sep" aria-hidden="true">até</span>
+          <input type="time" data-extra="${i}" data-extra-part="1" value="${esc(p[1])}" aria-label="Fim das horas extras, período ${i + 1}">
+        </span>
+        <button type="button" class="extra-del" data-action="extra-del" data-i="${i}" aria-label="Remover período ${i + 1}">
+          <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="currentColor"/><path d="M7.5 12h9" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/></svg>
+        </button>
+      </div>`).join('');
+    return `${rows}<button type="button" class="row link" data-action="extra-add">${x.length ? 'Adicionar outro período' : 'Adicionar horas extras'}</button>`;
+  }
+
+  function extrasFoot(entry) {
+    const m = extraMinutes(entry.x);
+    return m ? `Total de horas extras no dia: <b>${fmt(m)}</b>. Elas somam ao trabalhado.` : 'Informe o início e o fim de cada período. Elas somam ao trabalhado do dia.';
   }
 
   function punchButton() {
@@ -356,12 +401,13 @@
     const w = $('#week'); if (w) w.innerHTML = weekStrip();
     const s = $('#day-summary'); if (s) s.innerHTML = daySummary();
     const p = $('#punch'); if (p) p.innerHTML = punchButton();
+    const f = $('#extras-foot'); if (f) f.innerHTML = extrasFoot(state.days[ui.date] || blankDay());
   }
 
   function updateEntry(fn) {
-    const e = state.days[ui.date] ? { ...state.days[ui.date], t: [...state.days[ui.date].t] } : blankDay();
+    const e = cloneDay(state.days[ui.date]);
     fn(e);
-    if (!e.t.some(Boolean) && e.type === 'work' && !e.note.trim()) delete state.days[ui.date];
+    if (isEmptyDay(e)) delete state.days[ui.date];
     else state.days[ui.date] = e;
     save();
   }
@@ -384,6 +430,8 @@
         const pairs = [];
         if (e.t[0] || e.t[1]) pairs.push(`${e.t[0] || '--:--'}–${e.t[1] || '--:--'}`);
         if (e.t[2] || e.t[3]) pairs.push(`${e.t[2] || '--:--'}–${e.t[3] || '--:--'}`);
+        const xt = extraText(e.x);
+        if (xt) pairs.push(`<span class="extra-tag">extra ${xt}</span>`);
         times = pairs.join(', ');
         if (e.type !== 'work') times = `<em>${TYPES[e.type].label}</em>${times ? ', ' + times : ''}`;
         if (!times && e.note) times = esc(e.note);
@@ -477,11 +525,11 @@
   function applyBulk() {
     const keys = [...ui.sel];
     for (const k of keys) {
-      const cur = state.days[k] ? { ...state.days[k], t: [...state.days[k].t] } : blankDay();
+      const cur = cloneDay(state.days[k]);
       if (ui.bulk.mode === 'custom') ui.bulk.t.forEach((v, i) => { if (v) cur.t[i] = v; });
       else { const sch = schedFor(parseISO(k)); if (sch) cur.t = [...sch]; }
       if (ui.bulk.type !== 'keep') cur.type = ui.bulk.type;
-      if (!cur.t.some(Boolean) && cur.type === 'work' && !cur.note.trim()) delete state.days[k];
+      if (isEmptyDay(cur)) delete state.days[k];
       else state.days[k] = cur;
     }
     save();
@@ -655,6 +703,7 @@
       return `<tr class="${weekend ? 'weekend' : ''}">
         <td>${pad(d.date.getDate())}/${pad(m)} ${WD_SHORT[d.date.getDay()]}</td>
         <td>${e?.t[0] || ''}</td><td>${e?.t[1] || ''}</td><td>${e?.t[2] || ''}</td><td>${e?.t[3] || ''}</td>
+        <td class="extra-cell">${e ? extraText(e.x) : ''}${c.extra ? `<br><small>${fmt(c.extra)}</small>` : ''}</td>
         <td class="left">${e && e.type !== 'work' ? TYPES[e.type].label : ''}</td>
         <td>${c.has ? fmt(c.total) : ''}</td>
         <td class="${c.has ? cls(c.diff) : 'muted'}">${c.has ? fmt(c.diff, { plus: true }) : (c.expected && d.key < todayISO() ? 'sem registro' : '')}</td>
@@ -663,9 +712,9 @@
     }).join('');
     const logged = days.filter((d) => d.calc.has);
     return `<div class="scroll"><table>
-      <thead><tr><th>Dia</th><th>Entrada</th><th>Almoço</th><th>Volta</th><th>Saída</th><th class="left">Tipo</th><th>Total</th><th>Saldo</th><th class="left">Observação</th></tr></thead>
+      <thead><tr><th>Dia</th><th>Entrada</th><th>Almoço</th><th>Volta</th><th>Saída</th><th>Horas extras</th><th class="left">Tipo</th><th>Total</th><th>Saldo</th><th class="left">Observação</th></tr></thead>
       <tbody>${rows}</tbody>
-      <tfoot><tr><td colspan="6">${logged.length} ${logged.length === 1 ? 'dia registrado' : 'dias registrados'}</td><td>${fmt(logged.reduce((a, d) => a + d.calc.total, 0))}</td><td>${fmt(logged.reduce((a, d) => a + d.calc.diff, 0), { plus: true })}</td><td></td></tr></tfoot>
+      <tfoot><tr><td colspan="7">${logged.length} ${logged.length === 1 ? 'dia registrado' : 'dias registrados'}</td><td>${fmt(logged.reduce((a, d) => a + d.calc.total, 0))}</td><td>${fmt(logged.reduce((a, d) => a + d.calc.diff, 0), { plus: true })}</td><td></td></tr></tfoot>
     </table></div>`;
   }
 
@@ -771,10 +820,10 @@
     const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
     const lines = [];
     if (ui.report.scope === 'month') {
-      lines.push(['Dia', 'Dia da semana', 'Entrada', 'Saída almoço', 'Volta almoço', 'Saída', 'Tipo', 'Total', 'Saldo do dia', 'Observação'].map(q).join(';'));
+      lines.push(['Dia', 'Dia da semana', 'Entrada', 'Saída almoço', 'Volta almoço', 'Saída', 'Horas extras (períodos)', 'Horas extras (total)', 'Tipo', 'Total', 'Saldo do dia', 'Observação'].map(q).join(';'));
       monthDays(ui.year, ui.m).forEach((d) => {
         const e = d.entry, c = d.calc;
-        lines.push([`${pad(d.date.getDate())}/${pad(ui.m)}/${ui.year}`, WD_SHORT[d.date.getDay()], e?.t[0], e?.t[1], e?.t[2], e?.t[3], e ? TYPES[e.type].label : '', c.has ? fmt(c.total) : '', c.has ? fmt(c.diff) : '', e?.note].map(q).join(';'));
+        lines.push([`${pad(d.date.getDate())}/${pad(ui.m)}/${ui.year}`, WD_SHORT[d.date.getDay()], e?.t[0], e?.t[1], e?.t[2], e?.t[3], e ? extraText(e.x) : '', c.extra ? fmt(c.extra) : '', e ? TYPES[e.type].label : '', c.has ? fmt(c.total) : '', c.has ? fmt(c.diff) : '', e?.note].map(q).join(';'));
       });
     } else {
       lines.push(['Mês', 'Horas trabalhadas', 'Horas contratadas', 'Diferença', 'Acumulado do mês anterior', 'Total acumulado', 'Origem'].map(q).join(';'));
@@ -816,7 +865,7 @@
     const days = {}, months = {}, openings = {};
     Object.keys(st.days).sort().forEach((k) => {
       const e = st.days[k];
-      days[k] = { day: k, t1: e.t[0] || '', t2: e.t[1] || '', t3: e.t[2] || '', t4: e.t[3] || '', type: e.type, note: e.note || '' };
+      days[k] = { day: k, t1: e.t[0] || '', t2: e.t[1] || '', t3: e.t[2] || '', t4: e.t[3] || '', extra: (e.x || []).map((p) => [p[0] || '', p[1] || '']), type: e.type, note: e.note || '' };
     });
     Object.keys(st.months).sort().forEach((k) => {
       const m = st.months[k];
@@ -842,7 +891,7 @@
     if (r.settings) {
       st.settings = { ...st.settings, name: r.settings.name, company: r.settings.company, contract: r.settings.contract_minutes, schedule: r.settings.schedule, alarms: r.settings.alarms || st.settings.alarms };
     }
-    r.days.forEach((d) => { st.days[d.day] = { t: [d.t1, d.t2, d.t3, d.t4], type: d.type, note: d.note }; });
+    r.days.forEach((d) => { st.days[d.day] = { t: [d.t1, d.t2, d.t3, d.t4], x: Array.isArray(d.extra) ? d.extra : [], type: d.type, note: d.note }; });
     r.months.forEach((m) => { st.months[m.ym] = { manual: m.manual_minutes, contract: m.contract_minutes }; });
     r.openings.forEach((o) => { st.opening[o.year] = o.minutes; });
     return st;
@@ -994,11 +1043,6 @@
         </div>
         <p class="group-foot" id="auth-msg" role="alert"></p>
         <button class="btn" type="submit" data-auth="signin">Entrar</button>
-        <button class="btn secondary" type="button" data-auth="signup" style="margin-top:10px">Criar conta</button>
-        <div class="auth-links">
-          <button class="text-btn" type="button" data-auth="reset">Esqueci minha senha</button>
-          <button class="text-btn" type="button" data-auth="local">Continuar sem conta</button>
-        </div>
       </form>`;
   }
 
@@ -1063,7 +1107,7 @@
         </div>
         <p class="group-foot">Seus dados são salvos no Supabase e sincronizados entre aparelhos.</p>`;
     }
-    return `<div class="group"><button type="button" class="row link" data-action="sign-in">Entrar ou criar conta</button></div>
+    return `<div class="group"><button type="button" class="row link" data-action="sign-in">Entrar</button></div>
       <p class="group-foot">Sem conta, os dados ficam só neste navegador.</p>`;
   }
 
@@ -1156,6 +1200,19 @@
         if (sch) { updateEntry((en) => { en.t = [...sch]; }); render(); toast('Horário padrão aplicado'); }
         break;
       }
+      case 'extra-add': {
+        updateEntry((en) => { en.x.push(['', '']); });
+        render();
+        const ins = document.querySelectorAll('[data-extra-part="0"]');
+        ins[ins.length - 1]?.focus();
+        break;
+      }
+      case 'extra-del': {
+        const i = +t.dataset.i;
+        updateEntry((en) => { en.x.splice(i, 1); });
+        render();
+        break;
+      }
       case 'clear-day':
         if (confirm('Apagar as marcações deste dia?')) { delete state.days[ui.date]; save(); render(); toast('Dia apagado'); }
         break;
@@ -1195,6 +1252,11 @@
     const el = e.target;
     if (el.dataset.slot != null) {
       updateEntry((en) => { en.t[+el.dataset.slot] = el.value; });
+      refreshDayParts();
+      return;
+    }
+    if (el.dataset.extra != null) {
+      updateEntry((en) => { const p = en.x[+el.dataset.extra]; if (p) p[+el.dataset.extraPart] = el.value; });
       refreshDayParts();
       return;
     }
