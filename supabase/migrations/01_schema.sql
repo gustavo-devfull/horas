@@ -32,5 +32,23 @@ create table public.bh_openings (
   updated_at timestamptz not null default now(),
   primary key (user_id, year)
 );
--- RLS e políticas "own rows" (select/insert/update/delete) em cada tabela,
--- trigger de updated_at e revoke de anon: ver histórico de migrações no Supabase.
+
+create or replace function public.bh_touch_updated_at() returns trigger
+language plpgsql set search_path = '' as $$
+begin new.updated_at := now(); return new; end $$;
+
+-- RLS: cada usuário lê e grava só as próprias linhas; anon não acessa nada.
+do $$
+declare t text;
+begin
+  foreach t in array array['bh_settings','bh_days','bh_months','bh_openings'] loop
+    execute format('alter table public.%I enable row level security', t);
+    execute format('revoke all on public.%I from anon', t);
+    execute format('grant select, insert, update, delete on public.%I to authenticated', t);
+    execute format('create policy "own rows select" on public.%I for select to authenticated using ((select auth.uid()) = user_id)', t);
+    execute format('create policy "own rows insert" on public.%I for insert to authenticated with check ((select auth.uid()) = user_id)', t);
+    execute format('create policy "own rows update" on public.%I for update to authenticated using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id)', t);
+    execute format('create policy "own rows delete" on public.%I for delete to authenticated using ((select auth.uid()) = user_id)', t);
+    execute format('create trigger bh_touch before update on public.%I for each row execute function public.bh_touch_updated_at()', t);
+  end loop;
+end $$;
