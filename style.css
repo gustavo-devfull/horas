@@ -407,6 +407,7 @@ textarea.note::placeholder { color: var(--label-3); }
   cursor: pointer;
 }
 .extra-tag { color: var(--orange, #ff9500); }
+.absence-tag { color: var(--red); }
 .extra-cell { white-space: nowrap; }
 .extra-cell small { color: var(--label-2); }
 

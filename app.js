@@ -110,13 +110,21 @@
 
   // ---------- Calculations ----------
 
-  function blankDay() { return { t: ['', '', '', ''], x: [], type: 'work', note: '' }; }
+  function blankDay() { return { t: ['', '', '', ''], x: [], a: [], type: 'work', note: '' }; }
 
-  /** Copia um dia para edição (inclui a lista de períodos de horas extras). */
-  const cloneDay = (e) => (e ? { ...e, t: [...e.t], x: (e.x || []).map((p) => [...p]) } : blankDay());
-  const isEmptyDay = (e) => !e.t.some(Boolean) && !(e.x || []).some((p) => p[0] || p[1]) && e.type === 'work' && !e.note.trim();
+  /** Listas de períodos do dia: x = horas extras (somam), a = ausências (descontam). */
+  const PERIODS = {
+    x: { title: 'Horas extras', one: 'Adicionar horas extras', label: 'horas extras', tag: 'extra' },
+    a: { title: 'Ausências', one: 'Adicionar ausência', label: 'ausência', tag: 'ausência' },
+  };
+  const hasPeriods = (list) => (list || []).some((p) => p[0] || p[1]);
 
-  /** Minutos de horas extras: soma de cada período início–fim completo. */
+  /** Copia um dia para edição (inclui as listas de horas extras e ausências). */
+  const cloneDay = (e) => (e ? { ...e, t: [...e.t], x: (e.x || []).map((p) => [...p]), a: (e.a || []).map((p) => [...p]) } : blankDay());
+  // Um período recém-adicionado (ainda vazio) mantém o dia, para que o campo continue na tela.
+  const isEmptyDay = (e) => !e.t.some(Boolean) && !(e.x || []).length && !(e.a || []).length && e.type === 'work' && !e.note.trim();
+
+  /** Minutos de uma lista de períodos: soma de cada início–fim completo. */
   function extraMinutes(x) {
     let total = 0;
     for (const [a, b] of x || []) {
@@ -157,13 +165,14 @@
 
   function dayCalc(entry, date) {
     const expected = expectedFor(date);
-    if (!entry) return { worked: 0, extra: 0, credit: 0, total: 0, expected, diff: null, has: false };
+    if (!entry) return { worked: 0, extra: 0, absence: 0, credit: 0, total: 0, expected, diff: null, has: false };
     const extra = extraMinutes(entry.x);
-    const worked = pairsMinutes(entry.t) + extra;
+    const absence = extraMinutes(entry.a);
+    const worked = Math.max(0, pairsMinutes(entry.t) + extra - absence);
     const credit = TYPES[entry.type]?.credit ? expected : 0;
     const total = worked + credit;
-    const has = entry.t.some(Boolean) || (entry.x || []).some((p) => p[0] || p[1]) || entry.type !== 'work';
-    return { worked, extra, credit, total, expected, diff: has ? total - expected : null, has };
+    const has = entry.t.some(Boolean) || hasPeriods(entry.x) || hasPeriods(entry.a) || entry.type !== 'work';
+    return { worked, extra, absence, credit, total, expected, diff: has ? total - expected : null, has };
   }
 
   function monthDays(y, m) {
@@ -295,6 +304,7 @@
       </label>`).join('');
 
     const typeOpts = Object.entries(TYPES).map(([k, v]) => `<option value="${k}" ${entry.type === k ? 'selected' : ''}>${v.label}</option>`).join('');
+    const offDay = !schedFor(date); // sábado, domingo ou outro dia de folga no horário padrão
 
     return `
       <div class="nav-row">
@@ -307,13 +317,14 @@
       ${manual != null ? `<div class="notice">${MONTHS[date.getMonth()]} está com total manual de <b>${fmt(manual)}</b>, então as marcações diárias não entram no saldo.
         <br><button class="text-btn" data-action="clear-manual" data-ym="${mk}">Usar as marcações diárias</button></div>` : ''}
 
+      ${offDay ? periodsBlock('x', entry, date) : ''}
+
       <p class="group-title">Marcações</p>
       <div class="group">${slots}</div>
       <div id="punch">${punchButton()}</div>
 
-      <p class="group-title">Horas extras</p>
-      <div class="group" id="extras">${extrasEditor(entry)}</div>
-      <p class="group-foot" id="extras-foot">${extrasFoot(entry)}</p>
+      ${!offDay || hasPeriods(entry.a) ? periodsBlock('a', entry, date) : ''}
+      ${offDay ? '' : periodsBlock('x', entry, date)}
 
       <p class="group-title">Tipo do dia</p>
       <div class="group">
@@ -328,25 +339,38 @@
     `;
   }
 
-  function extrasEditor(entry) {
-    const x = entry.x || [];
-    const rows = x.map((p, i) => `
+  function periodsBlock(kind, entry, date) {
+    return `<p class="group-title">${PERIODS[kind].title}</p>
+      <div class="group" id="periods-${kind}">${periodsEditor(kind, entry)}</div>
+      <p class="group-foot" id="periods-foot-${kind}">${periodsFoot(kind, entry, date)}</p>`;
+  }
+
+  function periodsEditor(kind, entry) {
+    const list = entry[kind] || [];
+    const name = PERIODS[kind].label;
+    const rows = list.map((p, i) => `
       <div class="row extra-row">
-        <span>${x.length > 1 ? `Período ${i + 1}` : 'Período'}</span>
+        <span>${list.length > 1 ? `Período ${i + 1}` : 'Período'}</span>
         <span class="extra-times">
-          <input type="time" data-extra="${i}" data-extra-part="0" value="${esc(p[0])}" aria-label="Início das horas extras, período ${i + 1}">
+          <input type="time" data-period="${kind}" data-i="${i}" data-part="0" value="${esc(p[0])}" aria-label="Início da ${name}, período ${i + 1}">
           <span class="extra-sep" aria-hidden="true">até</span>
-          <input type="time" data-extra="${i}" data-extra-part="1" value="${esc(p[1])}" aria-label="Fim das horas extras, período ${i + 1}">
+          <input type="time" data-period="${kind}" data-i="${i}" data-part="1" value="${esc(p[1])}" aria-label="Fim da ${name}, período ${i + 1}">
         </span>
-        <button type="button" class="extra-del" data-action="extra-del" data-i="${i}" aria-label="Remover período ${i + 1}">
+        <button type="button" class="extra-del" data-action="period-del" data-kind="${kind}" data-i="${i}" aria-label="Remover período ${i + 1} de ${name}">
           <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="currentColor"/><path d="M7.5 12h9" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/></svg>
         </button>
       </div>`).join('');
-    return `${rows}<button type="button" class="row link" data-action="extra-add">${x.length ? 'Adicionar outro período' : 'Adicionar horas extras'}</button>`;
+    return `${rows}<button type="button" class="row link" data-action="period-add" data-kind="${kind}">${list.length ? 'Adicionar outro período' : PERIODS[kind].one}</button>`;
   }
 
-  function extrasFoot(entry) {
-    const m = extraMinutes(entry.x);
+  function periodsFoot(kind, entry, date) {
+    const m = extraMinutes(entry[kind]);
+    if (kind === 'a') {
+      return m ? `Total de ausências no dia: <b>${fmt(m)}</b>. Elas descontam do trabalhado.` : 'Saídas durante o expediente (ex.: 14:00 até 15:00). Elas descontam do trabalhado do dia.';
+    }
+    if (!schedFor(date)) {
+      return m ? `Total de horas extras no dia: <b>${fmt(m)}</b>. Dia de folga: tudo o que você trabalhar entra no banco.` : 'Dia de folga no horário padrão: informe o início e o fim de cada período trabalhado.';
+    }
     return m ? `Total de horas extras no dia: <b>${fmt(m)}</b>. Elas somam ao trabalhado.` : 'Informe o início e o fim de cada período. Elas somam ao trabalhado do dia.';
   }
 
@@ -401,7 +425,8 @@
     const w = $('#week'); if (w) w.innerHTML = weekStrip();
     const s = $('#day-summary'); if (s) s.innerHTML = daySummary();
     const p = $('#punch'); if (p) p.innerHTML = punchButton();
-    const f = $('#extras-foot'); if (f) f.innerHTML = extrasFoot(state.days[ui.date] || blankDay());
+    const e = state.days[ui.date] || blankDay();
+    for (const k of Object.keys(PERIODS)) { const f = $(`#periods-foot-${k}`); if (f) f.innerHTML = periodsFoot(k, e, parseISO(ui.date)); }
   }
 
   function updateEntry(fn) {
@@ -430,6 +455,8 @@
         const pairs = [];
         if (e.t[0] || e.t[1]) pairs.push(`${e.t[0] || '--:--'}–${e.t[1] || '--:--'}`);
         if (e.t[2] || e.t[3]) pairs.push(`${e.t[2] || '--:--'}–${e.t[3] || '--:--'}`);
+        const at = extraText(e.a);
+        if (at) pairs.push(`<span class="absence-tag">ausência ${at}</span>`);
         const xt = extraText(e.x);
         if (xt) pairs.push(`<span class="extra-tag">extra ${xt}</span>`);
         times = pairs.join(', ');
@@ -703,6 +730,7 @@
       return `<tr class="${weekend ? 'weekend' : ''}">
         <td>${pad(d.date.getDate())}/${pad(m)} ${WD_SHORT[d.date.getDay()]}</td>
         <td>${e?.t[0] || ''}</td><td>${e?.t[1] || ''}</td><td>${e?.t[2] || ''}</td><td>${e?.t[3] || ''}</td>
+        <td class="extra-cell">${e ? extraText(e.a) : ''}${c.absence ? `<br><small>-${fmt(c.absence)}</small>` : ''}</td>
         <td class="extra-cell">${e ? extraText(e.x) : ''}${c.extra ? `<br><small>${fmt(c.extra)}</small>` : ''}</td>
         <td class="left">${e && e.type !== 'work' ? TYPES[e.type].label : ''}</td>
         <td>${c.has ? fmt(c.total) : ''}</td>
@@ -712,9 +740,9 @@
     }).join('');
     const logged = days.filter((d) => d.calc.has);
     return `<div class="scroll"><table>
-      <thead><tr><th>Dia</th><th>Entrada</th><th>Almoço</th><th>Volta</th><th>Saída</th><th>Horas extras</th><th class="left">Tipo</th><th>Total</th><th>Saldo</th><th class="left">Observação</th></tr></thead>
+      <thead><tr><th>Dia</th><th>Entrada</th><th>Almoço</th><th>Volta</th><th>Saída</th><th>Ausências</th><th>Horas extras</th><th class="left">Tipo</th><th>Total</th><th>Saldo</th><th class="left">Observação</th></tr></thead>
       <tbody>${rows}</tbody>
-      <tfoot><tr><td colspan="7">${logged.length} ${logged.length === 1 ? 'dia registrado' : 'dias registrados'}</td><td>${fmt(logged.reduce((a, d) => a + d.calc.total, 0))}</td><td>${fmt(logged.reduce((a, d) => a + d.calc.diff, 0), { plus: true })}</td><td></td></tr></tfoot>
+      <tfoot><tr><td colspan="8">${logged.length} ${logged.length === 1 ? 'dia registrado' : 'dias registrados'}</td><td>${fmt(logged.reduce((a, d) => a + d.calc.total, 0))}</td><td>${fmt(logged.reduce((a, d) => a + d.calc.diff, 0), { plus: true })}</td><td></td></tr></tfoot>
     </table></div>`;
   }
 
@@ -820,10 +848,10 @@
     const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
     const lines = [];
     if (ui.report.scope === 'month') {
-      lines.push(['Dia', 'Dia da semana', 'Entrada', 'Saída almoço', 'Volta almoço', 'Saída', 'Horas extras (períodos)', 'Horas extras (total)', 'Tipo', 'Total', 'Saldo do dia', 'Observação'].map(q).join(';'));
+      lines.push(['Dia', 'Dia da semana', 'Entrada', 'Saída almoço', 'Volta almoço', 'Saída', 'Ausências (períodos)', 'Ausências (total)', 'Horas extras (períodos)', 'Horas extras (total)', 'Tipo', 'Total', 'Saldo do dia', 'Observação'].map(q).join(';'));
       monthDays(ui.year, ui.m).forEach((d) => {
         const e = d.entry, c = d.calc;
-        lines.push([`${pad(d.date.getDate())}/${pad(ui.m)}/${ui.year}`, WD_SHORT[d.date.getDay()], e?.t[0], e?.t[1], e?.t[2], e?.t[3], e ? extraText(e.x) : '', c.extra ? fmt(c.extra) : '', e ? TYPES[e.type].label : '', c.has ? fmt(c.total) : '', c.has ? fmt(c.diff) : '', e?.note].map(q).join(';'));
+        lines.push([`${pad(d.date.getDate())}/${pad(ui.m)}/${ui.year}`, WD_SHORT[d.date.getDay()], e?.t[0], e?.t[1], e?.t[2], e?.t[3], e ? extraText(e.a) : '', c.absence ? fmt(c.absence) : '', e ? extraText(e.x) : '', c.extra ? fmt(c.extra) : '', e ? TYPES[e.type].label : '', c.has ? fmt(c.total) : '', c.has ? fmt(c.diff) : '', e?.note].map(q).join(';'));
       });
     } else {
       lines.push(['Mês', 'Horas trabalhadas', 'Horas contratadas', 'Diferença', 'Acumulado do mês anterior', 'Total acumulado', 'Origem'].map(q).join(';'));
@@ -865,7 +893,7 @@
     const days = {}, months = {}, openings = {};
     Object.keys(st.days).sort().forEach((k) => {
       const e = st.days[k];
-      days[k] = { day: k, t1: e.t[0] || '', t2: e.t[1] || '', t3: e.t[2] || '', t4: e.t[3] || '', extra: (e.x || []).map((p) => [p[0] || '', p[1] || '']), type: e.type, note: e.note || '' };
+      days[k] = { day: k, t1: e.t[0] || '', t2: e.t[1] || '', t3: e.t[2] || '', t4: e.t[3] || '', extra: (e.x || []).map((p) => [p[0] || '', p[1] || '']), absence: (e.a || []).map((p) => [p[0] || '', p[1] || '']), type: e.type, note: e.note || '' };
     });
     Object.keys(st.months).sort().forEach((k) => {
       const m = st.months[k];
@@ -891,7 +919,7 @@
     if (r.settings) {
       st.settings = { ...st.settings, name: r.settings.name, company: r.settings.company, contract: r.settings.contract_minutes, schedule: r.settings.schedule, alarms: r.settings.alarms || st.settings.alarms };
     }
-    r.days.forEach((d) => { st.days[d.day] = { t: [d.t1, d.t2, d.t3, d.t4], x: Array.isArray(d.extra) ? d.extra : [], type: d.type, note: d.note }; });
+    r.days.forEach((d) => { st.days[d.day] = { t: [d.t1, d.t2, d.t3, d.t4], x: Array.isArray(d.extra) ? d.extra : [], a: Array.isArray(d.absence) ? d.absence : [], type: d.type, note: d.note }; });
     r.months.forEach((m) => { st.months[m.ym] = { manual: m.manual_minutes, contract: m.contract_minutes }; });
     r.openings.forEach((o) => { st.opening[o.year] = o.minutes; });
     return st;
@@ -1200,16 +1228,17 @@
         if (sch) { updateEntry((en) => { en.t = [...sch]; }); render(); toast('Horário padrão aplicado'); }
         break;
       }
-      case 'extra-add': {
-        updateEntry((en) => { en.x.push(['', '']); });
+      case 'period-add': {
+        const k = t.dataset.kind;
+        updateEntry((en) => { en[k].push(['', '']); });
         render();
-        const ins = document.querySelectorAll('[data-extra-part="0"]');
+        const ins = document.querySelectorAll(`[data-period="${k}"][data-part="0"]`);
         ins[ins.length - 1]?.focus();
         break;
       }
-      case 'extra-del': {
-        const i = +t.dataset.i;
-        updateEntry((en) => { en.x.splice(i, 1); });
+      case 'period-del': {
+        const k = t.dataset.kind, i = +t.dataset.i;
+        updateEntry((en) => { en[k].splice(i, 1); });
         render();
         break;
       }
@@ -1255,8 +1284,8 @@
       refreshDayParts();
       return;
     }
-    if (el.dataset.extra != null) {
-      updateEntry((en) => { const p = en.x[+el.dataset.extra]; if (p) p[+el.dataset.extraPart] = el.value; });
+    if (el.dataset.period) {
+      updateEntry((en) => { const p = en[el.dataset.period][+el.dataset.i]; if (p) p[+el.dataset.part] = el.value; });
       refreshDayParts();
       return;
     }
