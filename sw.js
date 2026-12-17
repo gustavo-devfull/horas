@@ -1,5 +1,5 @@
 /* Service worker do Banco de horas: funciona offline e mostra os alarmes enviados por push. */
-const CACHE = 'bh-v3';
+const CACHE = 'bh-v4';
 const SHELL = [
   '/', '/index.html', '/style.css', '/app.js', '/config.js', '/vendor/supabase.js', '/manifest.webmanifest',
   '/fonts/blinker-400.woff2', '/fonts/blinker-600.woff2', '/fonts/blinker-700.woff2', '/fonts/blinker-800.woff2',

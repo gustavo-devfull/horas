@@ -25,7 +25,7 @@ A biblioteca `supabase-js` (v2.119.2) fica em `vendor/`.
 - **Dia** também tem **Ausências** e **Horas extras**: adicione quantos períodos quiser, cada um com início e fim (ex.: ausência das 14:00 às 15:00). Ausências descontam e horas extras somam ao trabalhado do dia; as duas aparecem na lista do mês, no relatório e no `.csv`.
 - Em sábados, domingos e outros dias de folga do horário padrão, a seção **Horas extras** aparece no topo da tela Dia. Tudo o que for lançado nesses dias entra no banco.
 - **Dia** também tem o botão "Preencher com o horário padrão", que copia o horário configurado para aquele dia da semana.
-- **Mês**: horas trabalhadas, contratadas, diferença e banco acumulado, com a lista de todos os dias. Dá para ajustar as horas contratadas do mês ou lançar um total manual, para meses controlados fora do app.
+- **Mês**: horas trabalhadas, contratadas, diferença, banco acumulado e o total de horas extras e de ausências do mês, com a lista de todos os dias. Dá para ajustar as horas contratadas do mês ou lançar um total manual, para meses controlados fora do app.
   - **Selecionar**: marque vários dias (ou use "Dias de trabalho", "Todos", "Sem marcações") e aplique o horário padrão de cada dia ou horários personalizados de uma vez. Também dá para apagar as marcações dos dias selecionados.
 - **Ano**: o gráfico da evolução do saldo (passe o mouse ou toque num mês para ver o saldo até ali) e a tabela mês a mês, no mesmo formato da planilha.
 - **Relatório**: anual ou mensal, com resumo, gráfico, tabela, marcações diárias e campos de assinatura. Pode ser impresso ou salvo em PDF, e exportado em `.csv` (abre no Excel ou no Google Planilhas).

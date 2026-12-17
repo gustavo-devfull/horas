@@ -348,18 +348,18 @@
   function periodsEditor(kind, entry) {
     const list = entry[kind] || [];
     const name = PERIODS[kind].label;
-    const rows = list.map((p, i) => `
-      <div class="row extra-row">
-        <span>${list.length > 1 ? `Período ${i + 1}` : 'Período'}</span>
-        <span class="extra-times">
-          <input type="time" data-period="${kind}" data-i="${i}" data-part="0" value="${esc(p[0])}" aria-label="Início da ${name}, período ${i + 1}">
-          <span class="extra-sep" aria-hidden="true">até</span>
-          <input type="time" data-period="${kind}" data-i="${i}" data-part="1" value="${esc(p[1])}" aria-label="Fim da ${name}, período ${i + 1}">
-        </span>
-        <button type="button" class="extra-del" data-action="period-del" data-kind="${kind}" data-i="${i}" aria-label="Remover período ${i + 1} de ${name}">
+    const rows = list.map((p, i) => {
+      const n = list.length > 1 ? ` ${i + 1}` : '';
+      return `
+      <div class="row period-head">
+        <span>Período${n}${p[0] && p[1] ? ` <small class="period-dur">${fmt(extraMinutes([p]))}</small>` : ''}</span>
+        <button type="button" class="extra-del" data-action="period-del" data-kind="${kind}" data-i="${i}" aria-label="Remover período${n} de ${name}">
           <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="currentColor"/><path d="M7.5 12h9" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/></svg>
         </button>
-      </div>`).join('');
+      </div>
+      <label class="row period-sub"><span>Início</span><input type="time" data-period="${kind}" data-i="${i}" data-part="0" value="${esc(p[0])}" aria-label="Início da ${name}, período${n}"></label>
+      <label class="row period-sub"><span>Fim</span><input type="time" data-period="${kind}" data-i="${i}" data-part="1" value="${esc(p[1])}" aria-label="Fim da ${name}, período${n}"></label>`;
+    }).join('');
     return `${rows}<button type="button" class="row link" data-action="period-add" data-kind="${kind}">${list.length ? 'Adicionar outro período' : PERIODS[kind].one}</button>`;
   }
 
@@ -439,6 +439,17 @@
 
   // ---------- Month view ----------
 
+  /** Soma das horas extras e ausências lançadas nos dias do mês. */
+  function periodTotals(days) {
+    const t = { extra: 0, absence: 0, extraDays: 0, absenceDays: 0 };
+    for (const d of days) {
+      if (d.calc.extra) { t.extra += d.calc.extra; t.extraDays++; }
+      if (d.calc.absence) { t.absence += d.calc.absence; t.absenceDays++; }
+    }
+    return t;
+  }
+  const countLabel = (n) => (n ? `em ${n} ${n === 1 ? 'dia' : 'dias'}` : 'nenhuma no mês');
+
   function viewMonth() {
     const { y, m } = ui;
     const ys = yearStats(y);
@@ -446,6 +457,7 @@
     const days = monthDays(y, m);
     const tk = todayISO();
     const mo = state.months[ymKey(y, m)] || {};
+    const xa = periodTotals(days);
 
     const rows = days.map((d) => {
       const c = d.calc;
@@ -488,6 +500,8 @@
         <div><div class="k">${s.source === 'partial' ? 'Esperado até hoje' : 'Horas contratadas'}</div><div class="v">${contractShown}</div></div>
         <div><div class="k">${diffLabel}</div><div class="v ${cls(s.diff)}">${fmt(s.diff, { plus: true })}</div></div>
         <div><div class="k">Banco acumulado</div><div class="v ${cls(s.total)}">${fmt(s.total)}</div></div>
+        <div><div class="k">Horas extras</div><div class="v ${xa.extra ? 'pos' : ''}">${xa.extra ? fmt(xa.extra, { plus: true }) : '0h00'}</div><div class="k sub-k">${countLabel(xa.extraDays)}</div></div>
+        <div><div class="k">Ausências</div><div class="v ${xa.absence ? 'neg' : ''}">${xa.absence ? fmt(-xa.absence) : '0h00'}</div><div class="k sub-k">${countLabel(xa.absenceDays)}</div></div>
       </div>
       <p class="group-foot">Saldo vindo de ${m === 1 ? `${y - 1}` : MONTHS[m - 2].toLowerCase()}: ${fmt(s.prev)}.</p>
       ${s.source === 'manual' && s.loggedDays && !ui.sel ? `<div class="notice">O saldo usa o total manual de <b>${fmt(s.manual)}</b>. As marcações deste mês somam ${fmt(s.sum)} em ${s.loggedDays} ${s.loggedDays === 1 ? 'dia' : 'dias'}.
@@ -759,6 +773,7 @@
 
     if (scope === 'month') {
       const s = ys.rows[ui.m - 1];
+      const xa = periodTotals(monthDays(ui.year, ui.m));
       return `<article class="paper" id="paper">
         <h1>Relatório de banco de horas</h1>
         <p class="meta">${MONTHS[ui.m - 1]} de ${ui.year}. Emitido em ${issued}.</p>
@@ -769,7 +784,7 @@
           <div><div class="k">${s.source === 'partial' ? 'Esperado até hoje' : 'Contratadas'}</div><div class="v">${fmt(s.source === 'partial' ? s.expected : s.contract)}</div></div>
           <div><div class="k">Saldo final</div><div class="v big ${cls(s.total)}">${fmt(s.total)}</div></div>
         </div>
-        <p class="footnote">Diferença no mês: <b class="${cls(s.diff)}">${fmt(s.diff, { plus: true })}</b>.${s.source === 'manual' ? ' O total do mês foi lançado manualmente; as marcações abaixo são informativas.' : ''}${s.source === 'partial' ? ' Mês em andamento: o esperado considera os dias úteis até hoje.' : ''}</p>
+        <p class="footnote">Diferença no mês: <b class="${cls(s.diff)}">${fmt(s.diff, { plus: true })}</b>. Horas extras: <b>${fmt(xa.extra)}</b>. Ausências: <b>${fmt(xa.absence)}</b>.${s.source === 'manual' ? ' O total do mês foi lançado manualmente; as marcações abaixo são informativas.' : ''}${s.source === 'partial' ? ' Mês em andamento: o esperado considera os dias úteis até hoje.' : ''}</p>
         <h2>Marcações diárias</h2>
         ${reportDaysTable(ui.year, ui.m)}
         <div class="signs"><div>Assinatura do colaborador</div><div>Assinatura do gestor</div></div>

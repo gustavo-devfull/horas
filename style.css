@@ -393,10 +393,10 @@ textarea.note::placeholder { color: var(--label-3); }
 
 /* ---------- Horas extras ---------- */
 
-.extra-row { gap: 10px; }
-.extra-times { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex: 1; min-width: 0; }
-.row .extra-times input[type="time"] { flex: 0 1 auto; width: auto; min-width: 0; }
-.extra-sep { color: var(--label-3); font-size: 15px; flex: none; }
+.period-head { font-weight: 600; }
+.period-head .period-dur { font-weight: 400; color: var(--label-2); margin-left: 6px; }
+.period-sub { padding-left: 32px; }
+.period-sub + .period-sub::before, .period-head + .period-sub::before { left: 32px; }
 .extra-del {
   border: 0;
   background: none;
@@ -879,3 +879,4 @@ body.signed-out .bar-actions { display: none; }
 .perm { font-size: 15px; }
 .perm.ok { color: var(--green); }
 .perm.warn { color: var(--orange); }
+.stats .k.sub-k { font-size: 12px; color: var(--label-3); margin-top: 2px; }
